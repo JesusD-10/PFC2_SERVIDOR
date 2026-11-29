@@ -87,7 +87,7 @@ function renderScalePanel() {
   document.getElementById('scale-points').replaceChildren(...points);
   const reading = window.currentTelemetryData?.geo_nodes?.find(node => node.id === scaleNode.value);
   const state = { OK: 'Operativo', CRITICAL: 'Crítico', WARNING: 'Advertencia', NO_DATA: 'Sin lectura', INDETERMINATE: 'Indeterminado' };
-  document.getElementById('scale-reading').textContent = `${scaleNode.value} · Radio de prueba: 3 m · Estado: ${state[reading?.status] || 'Sin lectura'}`;
+  document.getElementById('scale-reading').textContent = `${scaleNode.value} · Radio de prueba: 3 m · Estado: ${state[reading?.status] || 'Sin lectura'} · Corriente de falla: ${formatFault(reading)}`;
 }
 
 scaleNode.addEventListener('change', renderScalePanel);
@@ -494,6 +494,25 @@ function formatCurrent(value) {
   return value == null ? '—' : `${Number(value.toFixed(1))} mA`;
 }
 
+// La diferencia conectado/desconectado es corriente de falla solo si supera el mínimo (5 mA).
+function formatFault(node) {
+  const value = node?.fault_current_ma;
+  if (value == null) return '—';
+  return value > faultLimits.min_ma ? formatCurrent(value) : `Sin falla (${formatCurrent(value)})`;
+}
+
+function faultDisplay(node) {
+  const level = ['WARNING', 'CRITICAL'].includes(node.status) ? node.status.toLowerCase() : node.status === 'OK' ? 'ok' : 'no-data';
+  const width = node.fault_current_ma == null ? 0 : 100 * toAxis(node.fault_current_ma) / toAxis(faultLimits.max_ma);
+  return `
+      <div class="fault-reading ${level}">
+        <span>Corriente de falla</span>
+        <strong>${formatFault(node)}</strong>
+        <div class="fault-bar"><i style="width:${width.toFixed(1)}%"></i></div>
+        <small>0 mA<b>${faultLimits.max_ma === 1000 ? '1 A' : `${faultLimits.max_ma} mA`}</b></small>
+      </div>`;
+}
+
 function formatBattery(value) {
   return value == null ? '—' : `${value}%`;
 }
@@ -531,7 +550,7 @@ const opsChart = new Chart(ctx, {
     labels: [],
     datasets: [
       {
-        label: 'Diferencia de corriente',
+        label: 'Corriente de falla',
         key: 'fault_current_ma',
         data: [],
         borderColor: '#1e3a5f',
@@ -558,7 +577,7 @@ const opsChart = new Chart(ctx, {
           label: (item) => {
             const point = item.dataset.points?.[item.dataIndex] || {};
             const text = `${item.dataset.label}: ${formatCurrent(point[item.dataset.key])}`;
-            return item.datasetIndex === 0 ? `${text} · Índice ${point.fault_index}` : text;
+            return text;
           }
         }
       },
@@ -849,7 +868,7 @@ function updateSelectedNodeInfo(nodeData) {
     return;
   }
 
-  selectedNodeInfoEl.textContent = `${nodeData.name}`;
+  selectedNodeInfoEl.textContent = `${nodeData.name} · Corriente de falla: ${formatFault(nodeData)}`;
 }
 
 function updateRiskVisual(level) {
@@ -871,7 +890,6 @@ function updateChart(data) {
   const selectedNode = nodes.find((node) => node.id === selectedNodeId) || nodes[0];
   const history = selectedNode?.fault_history || [];
   const dataset = opsChart.data.datasets[0];
-  if (data?.fault_thresholds) faultLimits = data.fault_thresholds;
   opsChart.options.scales.y.max = toAxis(faultLimits.max_ma);
 
   opsChart.data.labels = history.map((point) => new Date(point.timestamp).toLocaleTimeString('es-PE', { timeZone: 'America/Lima', hour12: false }));
@@ -883,7 +901,7 @@ function updateChart(data) {
   });
   dataset.pointBackgroundColor = history.map((point) => statusColors[point.status] || '#94a3b8');
   dataset.pointRadius = history.length > 20 ? 3 : 6;
-  dataset.label = selectedNode ? `Diferencia · ${selectedNode.name}` : 'Diferencia de corriente';
+  dataset.label = selectedNode ? `Corriente de falla · ${selectedNode.name}` : 'Corriente de falla';
   opsChart.update('none');
 }
 
@@ -945,7 +963,7 @@ function renderMap(data) {
       <b>${node.name}</b><br>
       Distrito: ${node.district}<br>
       Estado: ${node.status}<br>
-      Diferencia: ${formatCurrent(node.fault_current_ma)}<br>
+      Corriente de falla: ${formatFault(node)}<br>
       ${node.method === 'pair' ? `Conectado: ${formatCurrent(node.connected_ma)} · Desconectado: ${formatCurrent(node.disconnected_ma)}<br>` : ''}
       Batería: ${formatBattery(node.battery_percentage)}<br>
       ${isTestNetwork() ? (node.id === networkConfig.substation.nodeId ? 'Central de prueba' : 'A 3 m de la central') : 'Rango: 2.0 km aprox.'}
@@ -1019,8 +1037,8 @@ function renderNodeHealthSummary(data) {
         <span class="chip ${health.className}">${health.label}</span>
       </div>
       <p>${health.detail}</p>
+      ${faultDisplay(node)}
       <div class="health-metrics">
-        <span>Diferencia: ${formatCurrent(node.fault_current_ma)}</span>
         ${node.method === 'pair' ? `<span>Conectado: ${formatCurrent(node.connected_ma)}</span><span>Desconectado: ${formatCurrent(node.disconnected_ma)}</span>` : ''}
         <span>Batería: ${formatBattery(node.battery_percentage)}</span>
         <span data-age="${node.id}">${formatAge(node)}</span>
@@ -1043,8 +1061,8 @@ function renderNodeList(data) {
               <strong>${node.name}</strong>
               <span class="chip ${health.className}">${health.label}</span>
             </div>
+            ${faultDisplay(node)}
             <div class="node-meta">
-              <span>Diferencia: ${formatCurrent(node.fault_current_ma)}</span>
         ${node.method === 'pair' ? `<span>Conectado: ${formatCurrent(node.connected_ma)}</span><span>Desconectado: ${formatCurrent(node.disconnected_ma)}</span>` : ''}
               <span>Batería: ${formatBattery(node.battery_percentage)}</span>
         <span data-age="${node.id}">${formatAge(node)}</span>
@@ -1142,6 +1160,7 @@ setInterval(() => {
 
 function updateDashboard(data) {
   data.arrived_at = data.arrived_at || Date.now();
+  if (data.fault_thresholds) faultLimits = data.fault_thresholds;
   if (!networkConfig || !Array.isArray(data?.geo_nodes) || !data.geo_nodes.length) return;
   window.currentTelemetryData = data;
   if (document.getElementById('escala-menor').classList.contains('active')) renderScalePanel();

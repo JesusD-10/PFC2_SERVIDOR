@@ -1079,3 +1079,41 @@ input {
   background: rgba(100, 116, 139, 0.12);
   color: #475569;
 }
+
+.fault-reading {
+  --fault-color: #94a3b8;
+  margin: 12px 0 4px;
+  color: #526784;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.fault-reading.ok { --fault-color: #22c55e; }
+.fault-reading.warning { --fault-color: #f59e0b; }
+.fault-reading.critical { --fault-color: #ef4444; }
+
+.fault-reading strong {
+  display: block;
+  margin: 2px 0 6px;
+  color: #0f172a;
+  font-size: 1.35rem;
+}
+
+.fault-bar {
+  height: 8px;
+  border-radius: 4px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.fault-bar i {
+  display: block;
+  height: 100%;
+  background: var(--fault-color);
+}
+
+.fault-reading small {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 500;
+}
