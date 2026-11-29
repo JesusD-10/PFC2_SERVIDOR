@@ -151,9 +151,9 @@ let nodeStates = null;
 let activeFault = null;
 
 const FAULT_DURATION_TICKS = 4;
-// Corriente de falla (A) que equivale al índice máximo (5).
-const configuredMaxCurrent = Number(process.env.FAULT_CURRENT_MAX_A);
-const FAULT_CURRENT_MAX_A = configuredMaxCurrent > 0 ? configuredMaxCurrent : 0.5;
+// Corriente de falla (mA) que equivale al índice máximo (5).
+const configuredMaxCurrent = Number(process.env.FAULT_CURRENT_MAX_MA);
+const FAULT_CURRENT_MAX_MA = configuredMaxCurrent > 0 ? configuredMaxCurrent : 1000;
 const HISTORY_LIMIT = 30;
 
 function randomBetween(min, max) {
@@ -169,19 +169,20 @@ function formatTimestamp(date = new Date()) {
 }
 
 // Índice de falla 0-5, proporcional a la corriente de falla. null = sin dato.
-function faultIndex(currentA) {
-  if (currentA == null) return null;
-  return Number(clamp((currentA / FAULT_CURRENT_MAX_A) * 5, 0, 5).toFixed(1));
+function faultIndex(currentMa) {
+  if (currentMa == null) return null;
+  return Number(clamp((currentMa / FAULT_CURRENT_MAX_MA) * 5, 0, 5).toFixed(2));
 }
 
 function statusFromIndex(index) {
+  if (index == null) return 'NO_DATA';
   if (index >= 4.5) return 'CRITICAL';
   if (index >= 3) return 'WARNING';
   return 'OK';
 }
 
-function addHistory(history, timestamp, currentA) {
-  return [...(history || []), { timestamp, fault_current_a: currentA, fault_index: faultIndex(currentA) }].slice(-HISTORY_LIMIT);
+function addHistory(history, timestamp, currentMa) {
+  return [...(history || []), { timestamp, fault_current_ma: currentMa, fault_index: faultIndex(currentMa) }].slice(-HISTORY_LIMIT);
 }
 
 function initNodeStates() {
@@ -196,7 +197,7 @@ function initNodeStates() {
     lng: Number(node.longitude ?? node.lng),
     fault_zone: node.address || node.fault_zone || 'Ubicación configurada',
     status: 'OK',
-    fault_current_a: 0,
+    fault_current_ma: 0,
     fault_index: 0,
     battery_percentage: Math.round(randomBetween(85, 100)),
     fault_history: [],
@@ -227,8 +228,8 @@ function buildGatewayTelemetry() {
       lat: Number(node.latitude ?? node.lat),
       lng: Number(node.longitude ?? node.lng),
       status,
-      fault_current_a: measurements.fault_current_a ?? null,
-      fault_index: faultIndex(measurements.fault_current_a),
+      fault_current_ma: measurements.fault_current_ma ?? null,
+      fault_index: faultIndex(measurements.fault_current_ma),
       battery_percentage: measurements.battery_percentage ?? null,
       fault_history: gatewayHistory.get(id) || [],
       life_status: status === 'CRITICAL' ? 'Crítico' : status === 'WARNING' ? 'Degradado' : status === 'OK' ? 'Operativo' : 'Sin datos',
@@ -251,10 +252,11 @@ function buildGatewayTelemetry() {
       active_alerts_count: activeNodes.length,
       risk_level: riskLevel
     },
+    fault_current_max_ma: FAULT_CURRENT_MAX_MA,
     geo_nodes: nodeList,
     telemetry_stream: { cpu_usage: 0, network_traffic_mbps: 0, error_rate: 0 },
     predictive_model: { status: hasReadings ? 'gateway-data' : 'waiting', horizon_minutes: 0, anomaly_probability: 0, recommended_action: hasReadings ? 'Análisis basado en lecturas del gateway' : 'Esperando lecturas del gateway' },
-    fault_context: faultNode ? { node_id: faultNode.id, node_name: faultNode.name, district: faultNode.district, fault_current_a: faultNode.fault_current_a, exact_location: faultNode.exact_location } : {}
+    fault_context: faultNode ? { node_id: faultNode.id, node_name: faultNode.name, district: faultNode.district, fault_current_ma: faultNode.fault_current_ma, exact_location: faultNode.exact_location } : {}
   };
 }
 
@@ -288,12 +290,12 @@ function simulateNodeState() {
     const inFault = node.id === activeFault.nodeId;
     const critical = activeFault.severity === 'CRITICAL';
     const ratio = inFault ? (critical ? randomBetween(0.92, 1) : randomBetween(0.62, 0.86)) : 0;
-    const current = Number((FAULT_CURRENT_MAX_A * ratio).toFixed(3));
+    const current = Number((FAULT_CURRENT_MAX_MA * ratio).toFixed(1));
 
     return {
       ...node,
       status: inFault ? activeFault.severity : 'OK',
-      fault_current_a: current,
+      fault_current_ma: current,
       fault_index: faultIndex(current),
       battery_percentage: Math.max(5, Math.round(node.battery_percentage - randomBetween(0, 0.7))),
       fault_history: addHistory(node.fault_history, timestamp, current),
@@ -322,7 +324,7 @@ function generateTelemetryData() {
     return emptyTelemetry;
   }
 
-  const activeNode = [...nodeList].sort((a, b) => b.fault_current_a - a.fault_current_a)[0];
+  const activeNode = [...nodeList].sort((a, b) => b.fault_current_ma - a.fault_current_ma)[0];
   const criticalNodes = nodeList.filter((node) => node.status !== 'OK');
   const riskLevel = criticalNodes.length > 0 ? (activeNode.status === 'CRITICAL' ? 'ALTO' : 'MEDIO') : 'BAJO';
   const activeAlertsCount = criticalNodes.length > 0 ? criticalNodes.length : 0;
@@ -337,6 +339,7 @@ function generateTelemetryData() {
       active_alerts_count: activeAlertsCount,
       risk_level: riskLevel
     },
+    fault_current_max_ma: FAULT_CURRENT_MAX_MA,
     geo_nodes: nodeList,
     telemetry_stream: {
       cpu_usage: Number((45 + randomBetween(10, 48)).toFixed(1)),
@@ -353,7 +356,7 @@ function generateTelemetryData() {
       node_id: faultNode.id,
       node_name: faultNode.name,
       district: faultNode.district,
-      fault_current_a: faultNode.fault_current_a,
+      fault_current_ma: faultNode.fault_current_ma,
       exact_location: faultNode.exact_location
     }
   };
@@ -366,10 +369,10 @@ function generateTelemetryData() {
       id: `ALERT-${Date.now()}`,
       timestamp: telemetry.timestamp,
       level: faultNode.status,
-      message: `Falla detectada en ${faultNode.name} (${faultNode.district}) · Corriente de falla: ${faultNode.fault_current_a} A`,
+      message: `Falla detectada en ${faultNode.name} (${faultNode.district}) · Corriente de falla: ${faultNode.fault_current_ma} mA`,
       nodeName: faultNode.name,
       nodeId: faultNode.id,
-      fault_current_a: faultNode.fault_current_a,
+      fault_current_ma: faultNode.fault_current_ma,
       battery_percentage: faultNode.battery_percentage,
       exact_location: faultNode.exact_location,
       risk_level: riskLevel
@@ -461,21 +464,27 @@ function readMeasurement(value, field, max) {
   return value;
 }
 
+// Compatibilidad con convertidores que aún envían fault_current_a en amperios.
+function ampsToMa(value) {
+  return typeof value === 'number' ? Number((value * 1000).toFixed(3)) : value;
+}
+
 function processGatewayReading(payload) {
   const nodeId = String(payload.node_id || '');
   const gatewayId = String(payload.gateway_id || '');
   const measurements = {
-    fault_current_a: readMeasurement(payload.measurements?.fault_current_a, 'fault_current_a', Infinity),
+    fault_current_ma: readMeasurement(payload.measurements?.fault_current_ma ?? ampsToMa(payload.measurements?.fault_current_a), 'fault_current_ma', Infinity),
     battery_percentage: readMeasurement(payload.measurements?.battery_percentage, 'battery_percentage', 100)
   };
-  const status = String(payload.status || statusFromIndex(faultIndex(measurements.fault_current_a))).toUpperCase();
+  const status = String(payload.status || statusFromIndex(faultIndex(measurements.fault_current_ma))).toUpperCase();
 
   if (!gatewayId || !getConfiguredNodeIds().includes(nodeId)) {
     const error = new Error('El gateway y el nodo deben estar registrados en la red.');
     error.statusCode = 400;
     throw error;
   }
-  if (!['OK', 'WARNING', 'CRITICAL'].includes(status)) {
+  // Sin estado ni corriente la lectura se guarda, pero el nodo queda sin dato.
+  if (payload.status && !['OK', 'WARNING', 'CRITICAL'].includes(status)) {
     const error = new Error('El estado debe ser OK, WARNING o CRITICAL.');
     error.statusCode = 400;
     throw error;
@@ -487,13 +496,13 @@ function processGatewayReading(payload) {
     timestamp: payload.timestamp ? new Date(payload.timestamp).toISOString() : formatTimestamp(),
     status,
     measurements,
-    fault_index: faultIndex(measurements.fault_current_a),
+    fault_index: faultIndex(measurements.fault_current_ma),
     alarm: payload.alarm || null
   };
 
   const previousReading = latestGatewayReadings.get(nodeId);
   latestGatewayReadings.set(nodeId, reading);
-  gatewayHistory.set(nodeId, addHistory(gatewayHistory.get(nodeId), reading.timestamp, measurements.fault_current_a));
+  gatewayHistory.set(nodeId, addHistory(gatewayHistory.get(nodeId), reading.timestamp, measurements.fault_current_ma));
   if (['WARNING', 'CRITICAL'].includes(status) && previousReading?.status !== status) {
     const node = getConfiguredNodes().find((item, index) => (item.nodeId || `NODE-${String(index + 1).padStart(3, '0')}`) === nodeId);
     alertHistory.push({
@@ -503,7 +512,7 @@ function processGatewayReading(payload) {
       message: reading.alarm?.message || `Falla reportada por ${gatewayId} en ${node?.name || nodeId}`,
       nodeName: node?.name || nodeId,
       nodeId,
-      fault_current_a: measurements.fault_current_a,
+      fault_current_ma: measurements.fault_current_ma,
       battery_percentage: measurements.battery_percentage,
       exact_location: node?.address || 'Ubicación configurada',
       risk_level: status === 'CRITICAL' ? 'ALTO' : 'MEDIO'
@@ -544,6 +553,7 @@ app.post('/api/v1/lorawan/telemetry', (req, res) => {
       timestamp: payload.timestamp,
       status: payload.status,
       measurements: {
+        fault_current_ma: payload.fault_current_ma,
         fault_current_a: payload.fault_current_a,
         battery_percentage: payload.battery_percentage
       },
@@ -628,11 +638,11 @@ app.post('/api/v1/location', (req, res) => {
 app.post('/api/v1/ai/analyze', (req, res) => {
   const eventData = req.body?.eventData || req.body || {};
   const nodeName = eventData.nodeName || eventData.name || 'Nodo operativo';
-  const faultCurrent = eventData.fault_current_a;
+  const faultCurrent = eventData.fault_current_ma;
   const exactLocation = eventData.exactLocation || eventData.exact_location || 'zona de servicio principal';
 
   const aiResponse = {
-    summary: `Falla detectada en ${nodeName}. Corriente de falla: ${faultCurrent == null ? 'sin dato' : `${faultCurrent} A`}. Ubicación: ${exactLocation}.`,
+    summary: `Falla detectada en ${nodeName}. Corriente de falla: ${faultCurrent == null ? 'sin dato' : `${faultCurrent} mA`}. Ubicación: ${exactLocation}.`,
     probableCause: 'Se registró corriente de falla en el nodo afectado.',
     recommendation: 'Valide la integridad física de la línea, revise registros de infraestructura y prepare una respuesta inmediata antes de que la falla escale.',
     generatedAt: formatTimestamp()

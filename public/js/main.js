@@ -470,8 +470,7 @@ function indexColor(value) {
 }
 
 function formatCurrent(value) {
-  if (value == null) return '—';
-  return value > 0 && value < 1 ? `${Number((value * 1000).toFixed(1))} mA` : `${Number(value.toFixed(3))} A`;
+  return value == null ? '—' : `${Number(value.toFixed(1))} mA`;
 }
 
 function formatBattery(value) {
@@ -538,6 +537,14 @@ const opsChart = new Chart(ctx, {
           color: '#475569'
         },
         grid: { color: 'rgba(148, 163, 184, 0.12)' }
+      },
+      current: {
+        position: 'right',
+        min: 0,
+        max: 1000,
+        ticks: { count: 6, color: '#475569' },
+        title: { display: true, text: 'Corriente de falla (mA)', color: '#475569' },
+        grid: { drawOnChartArea: false }
       }
     }
   }
@@ -815,9 +822,10 @@ function updateChart(data) {
 
   opsChart.data.labels = history.map((point) => new Date(point.timestamp).toLocaleTimeString('es-PE', { timeZone: 'America/Lima', hour12: false }));
   dataset.data = history.map((point) => point.fault_index);
-  dataset.currents = history.map((point) => point.fault_current_a);
+  dataset.currents = history.map((point) => point.fault_current_ma);
   dataset.pointBackgroundColor = history.map((point) => indexColor(point.fault_index));
   dataset.label = selectedNode ? `Índice de falla · ${selectedNode.name}` : 'Índice de falla';
+  opsChart.options.scales.current.max = data?.fault_current_max_ma || 1000;
   opsChart.update('none');
 }
 
@@ -879,7 +887,7 @@ function renderMap(data) {
       <b>${node.name}</b><br>
       Distrito: ${node.district}<br>
       Estado: ${node.status}<br>
-      Corriente de falla: ${formatCurrent(node.fault_current_a)}<br>
+      Corriente de falla: ${formatCurrent(node.fault_current_ma)}<br>
       Batería: ${formatBattery(node.battery_percentage)}<br>
       ${isTestNetwork() ? (node.id === networkConfig.substation.nodeId ? 'Central de prueba' : 'A 3 m de la central') : 'Rango: 2.0 km aprox.'}
     `);
@@ -948,7 +956,7 @@ function renderNodeHealthSummary(data) {
       </div>
       <p>${health.detail}</p>
       <div class="health-metrics">
-        <span>Corriente de falla: ${formatCurrent(node.fault_current_a)}</span>
+        <span>Corriente de falla: ${formatCurrent(node.fault_current_ma)}</span>
         <span>Batería: ${formatBattery(node.battery_percentage)}</span>
       </div>
     </div>
@@ -970,7 +978,7 @@ function renderNodeList(data) {
               <span class="chip ${health.className}">${health.label}</span>
             </div>
             <div class="node-meta">
-              <span>Corriente de falla: ${formatCurrent(node.fault_current_a)}</span>
+              <span>Corriente de falla: ${formatCurrent(node.fault_current_ma)}</span>
               <span>Batería: ${formatBattery(node.battery_percentage)}</span>
             </div>
           </article>

@@ -175,7 +175,7 @@ Para la primera prueba, el gateway y el nodo deben estar dentro de `payload`:
   "payload": {
     "gateway_id": "GATEWAY-001",
     "node_id": "NODE-002",
-    "fault_current_a": 0,
+    "fault_current_ma": 0,
     "battery_percentage": 87,
     "status": "OK",
     "alarm": null
@@ -215,7 +215,7 @@ $body = @{
   payload = @{
     gateway_id = "GATEWAY-001"
     node_id = "NODE-002"
-    fault_current_a = 0
+    fault_current_ma = 0
     battery_percentage = 87
     status = "OK"
     alarm = $null
@@ -284,7 +284,7 @@ return {
     gateway_id: 'GATEWAY-001',
     node_id: 'NODE-' + ('000' + u8(0)).slice(-3),
     status: estados[u8(1)],
-    fault_current_a: ((u8(2) << 8) | u8(3)) / 1000,
+    fault_current_ma: (u8(2) << 8) | u8(3),
     battery_percentage: u8(4)
   },
   warnings: [],
@@ -360,7 +360,7 @@ El gateway debería enviar un JSON como este:
   "node_id": "NODE-002",
   "timestamp": "2026-09-09T18:00:00.000Z",
   "measurements": {
-    "fault_current_a": 0,
+    "fault_current_ma": 0,
     "battery_percentage": 87
   },
   "status": "OK",
@@ -376,7 +376,7 @@ Cuando exista una falla:
   "node_id": "NODE-002",
   "timestamp": "2026-09-09T18:03:00.000Z",
   "measurements": {
-    "fault_current_a": 0.45,
+    "fault_current_ma": 450,
     "battery_percentage": 87
   },
   "status": "CRITICAL",
@@ -409,10 +409,10 @@ CRITICAL
 
 El gateway debe utilizar siempre la misma unidad:
 
-- `fault_current_a`: corriente de falla en amperios (`A`). `0` cuando no hay falla.
+- `fault_current_ma`: corriente de falla en miliamperios (`mA`). `0` cuando no hay falla.
 - `battery_percentage`: batería del nodo, de 0 a 100 (`%`).
 
-Ambos deben ser números JSON. Si faltan o son `null`, el dashboard muestra `—`. Un valor negativo, un texto o una batería mayor que 100 se rechazan con HTTP `400`. El índice es `min(5, fault_current_a / FAULT_CURRENT_MAX_A × 5)`; el máximo por defecto es 0.5 A y se cambia con esa variable de entorno en Render. Si no se envía `status`, se deduce: índice ≥ 4.5 `CRITICAL`, ≥ 3 `WARNING`, menor `OK`.
+Ambos deben ser números JSON. Si faltan o son `null`, el dashboard muestra `—`. Un valor negativo, un texto o una batería mayor que 100 se rechazan con HTTP `400`. El índice es `min(5, fault_current_ma / FAULT_CURRENT_MAX_MA × 5)`; el máximo por defecto es 1000 mA (1 A) y se cambia con esa variable de entorno en Render. Si no se envía `status`, se deduce: índice ≥ 4.5 `CRITICAL`, ≥ 3 `WARNING`, menor `OK`. Sin estado ni corriente, el nodo queda "Sin lectura". Todavía se acepta `fault_current_a` en amperios.
 
 ## Endpoint de telemetría del gateway
 
@@ -469,8 +469,8 @@ El endpoint del gateway debería convertir cada lectura real a un nodo dentro de
   "lat": -12.105,
   "lng": -77.025,
   "status": "CRITICAL",
-  "fault_current_a": 0.45,
-  "fault_index": 4.5,
+  "fault_current_ma": 450,
+  "fault_index": 2.25,
   "battery_percentage": 87,
   "fault_history": [],
   "life_status": "Crítico",
@@ -493,7 +493,7 @@ El gateway aporta los datos variables:
 
 ```text
 status
-fault_current_a
+fault_current_ma
 battery_percentage
 ```
 
@@ -591,7 +591,7 @@ $body = @{
   node_id = "NODE-002"
   timestamp = "2026-09-10T18:00:00.000Z"
   measurements = @{
-    fault_current_a = 0
+    fault_current_ma = 0
     battery_percentage = 87
   }
   status = "OK"
@@ -616,7 +616,7 @@ Respuesta esperada:
     "node_id": "NODE-002",
     "status": "OK",
     "measurements": {
-      "fault_current_a": 0,
+      "fault_current_ma": 0,
       "battery_percentage": 87
     }
   }
@@ -636,7 +636,7 @@ Después de comprobar una lectura `OK`, enviar una lectura crítica para verific
   "timestamp": "2026-09-10T18:03:00.000Z",
   "status": "CRITICAL",
   "measurements": {
-    "fault_current_a": 0.45,
+    "fault_current_ma": 450,
     "battery_percentage": 87
   },
   "alarm": {
@@ -675,7 +675,7 @@ curl -X POST \
     "node_id": "NODE-002",
     "timestamp": "2026-09-10T18:00:00.000Z",
     "measurements": {
-      "fault_current_a": 0,
+      "fault_current_ma": 0,
       "battery_percentage": 87
     },
     "status": "OK",
