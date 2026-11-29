@@ -1039,6 +1039,7 @@ function renderNodeHealthSummary(data) {
       <p>${health.detail}</p>
       ${faultDisplay(node)}
       <div class="health-metrics">
+        ${['WARNING', 'CRITICAL'].includes(node.status) ? `<span>Resistencia estimada: ${analyzeNode.estimateResistance(node.fault_current_ma).text}</span>` : ''}
         <span>V L1–tierra: ${formatVoltage(node.voltage_l1_v)}</span>
         <span>V L2–tierra: ${formatVoltage(node.voltage_l2_v)}</span>
         <span>Batería: ${formatBattery(node.battery_percentage)}</span>
@@ -1064,6 +1065,7 @@ function renderNodeList(data) {
             </div>
             ${faultDisplay(node)}
             <div class="node-meta">
+        ${['WARNING', 'CRITICAL'].includes(node.status) ? `<span>Resistencia estimada: ${analyzeNode.estimateResistance(node.fault_current_ma).text}</span>` : ''}
         <span>V L1–tierra: ${formatVoltage(node.voltage_l1_v)}</span>
         <span>V L2–tierra: ${formatVoltage(node.voltage_l2_v)}</span>
               <span>Batería: ${formatBattery(node.battery_percentage)}</span>
@@ -1121,7 +1123,6 @@ function renderAnalysis() {
   const node = window.currentTelemetryData?.geo_nodes?.find((item) => item.id === selectedNodeId);
   if (!node) return;
   const analysis = analyzeNode(node, { limits: faultLimits, stale: isStale(node) });
-  if (window.currentTelemetryData.telemetry_source !== 'gateway') analysis.title = `Simulación · ${analysis.title}`;
   const key = JSON.stringify([node.id, analysis]);
   if (key === lastAnalysisKey) return;
   lastAnalysisKey = key;
@@ -1131,7 +1132,8 @@ function renderAnalysis() {
   title.className = `analysis-title ${analysis.level}`;
   const list = document.createElement('ul');
   analysis.actions.forEach((action) => list.append(make('li', action)));
-  predictionStatusEl.replaceChildren(title, make('b', 'Por qué'), make('span', analysis.cause), make('b', 'Qué hacer'), list);
+  const estimate = analysis.estimate ? [make('b', 'Estimación'), make('span', analysis.estimate)] : [];
+  predictionStatusEl.replaceChildren(title, ...estimate, make('b', 'Por qué'), make('span', analysis.cause), make('b', 'Qué hacer'), list);
 }
 setInterval(renderAnalysis, 1000);
 

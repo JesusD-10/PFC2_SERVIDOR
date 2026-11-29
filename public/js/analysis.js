@@ -33,7 +33,29 @@
     return l1 < l2 ? 'L1' : 'L2';
   }
 
-  return function analyzeNode(node, options = {}) {
+  // Modelo eléctrico del banco IT de 24 V para estimar la resistencia de falla (Rf):
+  //   corriente alta, línea a tierra: U / (Rf + Rs)
+  //   corriente baja, sin aterrar:    (U / 2) / |Rf - jXc|
+  // Rs = Rsh2 (10 ohm) + 27 ohm; Xc = reactancia capacitiva del cable del banco.
+  const BENCH = { U: 24, RS: 37, XC: 221, RF_MIN: 220, RF_MAX: 10000 };
+  const deltaFor = (rf) => 1000 * (BENCH.U / (rf + BENCH.RS) - BENCH.U / 2 / Math.hypot(rf, BENCH.XC));
+
+  // Busca la Rf cuya diferencia de corriente coincide con la medida. La diferencia
+  // decrece con Rf en el rango ensayado (220 ohm a 10 kohm), por lo que hay una sola solución.
+  function estimateResistance(deltaMa) {
+    if (deltaMa > deltaFor(BENCH.RF_MIN)) return { rf: null, text: 'menor que 220 Ω' };
+    if (deltaMa < deltaFor(BENCH.RF_MAX)) return { rf: null, text: 'mayor que 10 kΩ' };
+    let low = BENCH.RF_MIN;
+    let high = BENCH.RF_MAX;
+    for (let i = 0; i < 60; i += 1) {
+      const middle = (low + high) / 2;
+      if (deltaFor(middle) > deltaMa) low = middle; else high = middle;
+    }
+    const rf = Number(((low + high) / 2).toPrecision(2));
+    return { rf, text: rf >= 1000 ? `≈ ${rf / 1000} kΩ` : `≈ ${rf} Ω` };
+  }
+
+  function analyzeNode(node, options = {}) {
     const limits = options.limits || { min_ma: 5, critical_ma: 50 };
     const value = node?.fault_current_ma;
     const result = (level, title, cause, actions) => ({ level, title, cause, actions });
@@ -90,6 +112,12 @@
       trend === 'up' ? 'Adelantar la inspección: la corriente va en aumento.' : 'Confirmar con varias lecturas y programar la inspección.',
       `Recorrer ${target} con el equipo portátil y verificar con picas el punto indicado.`
     ];
-    return result(critical ? 'critical' : 'warning', critical ? 'Falla a tierra crítica' : 'Posible falla a tierra', cause.join(' '), [...actions, ...battery]);
-  };
+    const estimate = estimateResistance(value);
+    return { ...result(critical ? 'critical' : 'warning', critical ? 'Falla a tierra crítica' : 'Posible falla a tierra', cause.join(' '), [...actions, ...battery]),
+      estimate: `Corriente de falla: ${ma(value)} · Resistencia de falla: ${estimate.text} (modelo del banco de 24 V).`,
+      resistance: estimate.text };
+  }
+
+  analyzeNode.estimateResistance = estimateResistance;
+  return analyzeNode;
 }));

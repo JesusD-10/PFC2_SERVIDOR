@@ -736,6 +736,7 @@ app.post('/api/v1/ai/analyze', (req, res) => {
   const aiResponse = {
     method: 'rules',
     summary: `${current.name}: ${analysis.title}.`,
+    estimate: analysis.estimate || null,
     probableCause: analysis.cause,
     recommendation: analysis.actions.join(' '),
     generatedAt: formatTimestamp()
