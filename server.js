@@ -75,7 +75,6 @@ if (fs.existsSync(NETWORK_STORE_PATH)) {
 let networkConfig = networkStore.networkConfig;
 const latestGatewayReadings = new Map();
 const gatewayHistory = new Map();
-const singleSamples = new Map();
 
 function persistNetworkStore(nextStore) {
   fs.mkdirSync(path.dirname(NETWORK_STORE_PATH), { recursive: true });
@@ -139,7 +138,6 @@ function activateNetwork(config) {
   latestTelemetry = null;
   latestGatewayReadings.clear();
   gatewayHistory.clear();
-  singleSamples.clear();
   alertHistory.length = 0;
   latestTechnicianLocation = null;
   technicianLocations.length = 0;
@@ -156,8 +154,6 @@ const FAULT_DURATION_TICKS = 12;
 const HISTORY_LIMIT = 60;
 // Sin lecturas durante este tiempo, el dashboard marca el nodo "sin señal".
 const STALE_AFTER_MS = 60000;
-// Ventana para estimar la diferencia cuando el nodo envía una sola corriente por mensaje.
-const SINGLE_WINDOW_MS = 90000;
 
 function positiveEnv(name, fallback) {
   const value = Number(process.env[name]);
@@ -211,18 +207,10 @@ function evaluatePair(connectedMa, disconnectedMa) {
   return { ...base, delta_ma: bounded, status: statusFromDelta(bounded) };
 }
 
-// Una sola corriente por mensaje: diferencia entre máximo y mínimo de la ventana.
-// Sin variación y con corriente alta no se puede saber si siempre se midió la misma fase.
-function evaluateSamples(samples) {
-  const values = samples.map((sample) => sample.ma);
-  const max = Math.max(...values);
-  const min = Math.min(...values);
-  const base = { method: 'window', connected_ma: max, disconnected_ma: min };
-  const delta = round1(max - min);
-  if (samples.length < 2 || (delta <= FAULT_MIN_MA && max > FAULT_MIN_MA)) {
-    return { ...base, connected_ma: null, disconnected_ma: null, delta_ma: null, status: 'INDETERMINATE' };
-  }
-  return { ...base, delta_ma: delta, status: statusFromDelta(delta) };
+// El nodo ya envía la diferencia entre neutro conectado y desconectado.
+function evaluateDifference(deltaMa) {
+  const delta = round1(deltaMa);
+  return { method: 'difference', connected_ma: null, disconnected_ma: null, delta_ma: delta, status: statusFromDelta(delta) };
 }
 
 function addHistory(history, timestamp, evaluation) {
@@ -232,7 +220,6 @@ function addHistory(history, timestamp, evaluation) {
     fault_index: faultIndex(evaluation.delta_ma),
     connected_ma: evaluation.connected_ma,
     disconnected_ma: evaluation.disconnected_ma,
-    sample_ma: evaluation.sample_ma ?? null,
     status: evaluation.status
   }].slice(-HISTORY_LIMIT);
 }
@@ -568,14 +555,9 @@ function processGatewayReading(payload) {
   const timestamp = payload.timestamp ? new Date(payload.timestamp).toISOString() : formatTimestamp(now);
   let evaluation = { method: null, connected_ma: null, disconnected_ma: null, delta_ma: null, status: 'NO_DATA' };
   if (hasConnected) {
-    singleSamples.delete(nodeId);
     evaluation = evaluatePair(measurements.current_connected_ma, measurements.current_disconnected_ma);
   } else if (measurements.fault_current_ma !== null) {
-    const samples = [...(singleSamples.get(nodeId) || []), { t: now, ma: measurements.fault_current_ma }]
-      .filter((sample) => now - sample.t <= SINGLE_WINDOW_MS)
-      .slice(-200);
-    singleSamples.set(nodeId, samples);
-    evaluation = { ...evaluateSamples(samples), sample_ma: measurements.fault_current_ma };
+    evaluation = evaluateDifference(measurements.fault_current_ma);
   }
   // El estado lo decide siempre el servidor; se ignora el que envíe el gateway.
   const status = evaluation.status;

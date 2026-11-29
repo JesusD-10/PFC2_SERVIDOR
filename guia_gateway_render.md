@@ -410,7 +410,7 @@ diferencia < -5 mA      -> INDETERMINATE (medición incoherente)
 
 Los límites se cambian en Render con `FAULT_MIN_MA` (5), `FAULT_CRITICAL_MA` (100) y `FAULT_CURRENT_MAX_MA` (1000).
 
-Si el nodo envía una sola corriente (`fault_current_ma`, o `fault_current_a` en amperios), el servidor estima la diferencia como máximo menos mínimo de los últimos 90 s. Es un modo de respaldo: puede muestrear siempre la misma fase de la conmutación, y en ese caso responde `INDETERMINATE`.
+Si el nodo envía un solo valor (`fault_current_ma`, o `fault_current_a` en amperios), se toma directamente como la diferencia ya calculada por el nodo.
 
 ## Endpoint de telemetría del gateway
 

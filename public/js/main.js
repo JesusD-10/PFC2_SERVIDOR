@@ -545,8 +545,7 @@ const opsChart = new Chart(ctx, {
         tension: 0
       },
       lineSeries('Conectado', '#2563eb', 'connected_ma'),
-      lineSeries('Desconectado', '#64748b', 'disconnected_ma'),
-      lineSeries('Corriente recibida', '#7c3aed', 'sample_ma')
+      lineSeries('Desconectado', '#64748b', 'disconnected_ma')
     ]
   },
   options: {
@@ -947,7 +946,7 @@ function renderMap(data) {
       Distrito: ${node.district}<br>
       Estado: ${node.status}<br>
       Diferencia: ${formatCurrent(node.fault_current_ma)}<br>
-      Conectado: ${formatCurrent(node.connected_ma)} · Desconectado: ${formatCurrent(node.disconnected_ma)}<br>
+      ${node.method === 'pair' ? `Conectado: ${formatCurrent(node.connected_ma)} · Desconectado: ${formatCurrent(node.disconnected_ma)}<br>` : ''}
       Batería: ${formatBattery(node.battery_percentage)}<br>
       ${isTestNetwork() ? (node.id === networkConfig.substation.nodeId ? 'Central de prueba' : 'A 3 m de la central') : 'Rango: 2.0 km aprox.'}
     `);
@@ -1021,9 +1020,8 @@ function renderNodeHealthSummary(data) {
       </div>
       <p>${health.detail}</p>
       <div class="health-metrics">
-        <span>Diferencia: ${formatCurrent(node.fault_current_ma)}${node.method === 'window' && node.fault_current_ma != null ? ' (estimada)' : ''}</span>
-        <span>Conectado: ${formatCurrent(node.connected_ma)}</span>
-        <span>Desconectado: ${formatCurrent(node.disconnected_ma)}</span>
+        <span>Diferencia: ${formatCurrent(node.fault_current_ma)}</span>
+        ${node.method === 'pair' ? `<span>Conectado: ${formatCurrent(node.connected_ma)}</span><span>Desconectado: ${formatCurrent(node.disconnected_ma)}</span>` : ''}
         <span>Batería: ${formatBattery(node.battery_percentage)}</span>
         <span data-age="${node.id}">${formatAge(node)}</span>
       </div>
@@ -1046,9 +1044,8 @@ function renderNodeList(data) {
               <span class="chip ${health.className}">${health.label}</span>
             </div>
             <div class="node-meta">
-              <span>Diferencia: ${formatCurrent(node.fault_current_ma)}${node.method === 'window' && node.fault_current_ma != null ? ' (estimada)' : ''}</span>
-        <span>Conectado: ${formatCurrent(node.connected_ma)}</span>
-        <span>Desconectado: ${formatCurrent(node.disconnected_ma)}</span>
+              <span>Diferencia: ${formatCurrent(node.fault_current_ma)}</span>
+        ${node.method === 'pair' ? `<span>Conectado: ${formatCurrent(node.connected_ma)}</span><span>Desconectado: ${formatCurrent(node.disconnected_ma)}</span>` : ''}
               <span>Batería: ${formatBattery(node.battery_percentage)}</span>
         <span data-age="${node.id}">${formatAge(node)}</span>
             </div>
