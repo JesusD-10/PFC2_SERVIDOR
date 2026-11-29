@@ -116,11 +116,12 @@
           <main class="grid-content">
             <section class="card chart-card">
               <div class="section-title">
-                <h2><i class="fa-solid fa-chart-area"></i> Índice de falla por diferencia de corriente</h2>
+                <h2><i class="fa-solid fa-chart-area"></i> Corriente de falla (0 a 1 A)</h2>
               </div>
               <div class="chart-legend">
-                <span><i class="dot power"></i> Sin falla</span>
-                <span><i class="dot temperature"></i> Falla crítica</span>
+                <span><i class="dot power"></i> Sin falla (0–5 mA)</span>
+                <span><i class="dot warning"></i> Advertencia (5–100 mA)</span>
+                <span><i class="dot temperature"></i> Crítica (100 mA–1 A)</span>
               </div>
               <canvas id="opsChart"></canvas>
             </section>

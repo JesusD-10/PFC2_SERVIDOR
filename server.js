@@ -232,6 +232,7 @@ function addHistory(history, timestamp, evaluation) {
     fault_index: faultIndex(evaluation.delta_ma),
     connected_ma: evaluation.connected_ma,
     disconnected_ma: evaluation.disconnected_ma,
+    sample_ma: evaluation.sample_ma ?? null,
     status: evaluation.status
   }].slice(-HISTORY_LIMIT);
 }
@@ -574,7 +575,7 @@ function processGatewayReading(payload) {
       .filter((sample) => now - sample.t <= SINGLE_WINDOW_MS)
       .slice(-200);
     singleSamples.set(nodeId, samples);
-    evaluation = evaluateSamples(samples);
+    evaluation = { ...evaluateSamples(samples), sample_ma: measurements.fault_current_ma };
   }
   // El estado lo decide siempre el servidor; se ignora el que envíe el gateway.
   const status = evaluation.status;
@@ -751,6 +752,7 @@ app.get('*', (_req, res) => {
 
 io.on('connection', (socket) => {
   console.log('Cliente conectado al dashboard');
+  socket.emit('app_version', process.env.RENDER_GIT_COMMIT || 'local');
 
   if (latestTelemetry) {
     socket.emit('telemetry_update', latestTelemetry);

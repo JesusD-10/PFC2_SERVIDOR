@@ -971,6 +971,10 @@ input {
   background: #2a9d8f;
 }
 
+.dot.warning {
+  background: #f59e0b;
+}
+
 .dot.temperature {
   background: #d75757;
 }

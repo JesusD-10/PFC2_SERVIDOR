@@ -498,25 +498,55 @@ function formatBattery(value) {
   return value == null ? '—' : `${value}%`;
 }
 
+// Eje de 0 a 1000 mA comprimido: separa los valores bajos (5, 17, 50 mA) sin perder el rango de 1 A.
+let faultLimits = { min_ma: 5, critical_ma: 100, max_ma: 1000 };
+const toAxis = (ma) => ma == null ? null : Math.log10(1 + Math.max(0, Math.min(ma, faultLimits.max_ma)) / faultLimits.min_ma);
+
+const faultBands = {
+  id: 'faultBands',
+  beforeDatasetsDraw(chart) {
+    const { left, right } = chart.chartArea;
+    const y = chart.scales.y;
+    [
+      [0, faultLimits.min_ma, 'rgba(34, 197, 94, 0.12)'],
+      [faultLimits.min_ma, faultLimits.critical_ma, 'rgba(245, 158, 11, 0.12)'],
+      [faultLimits.critical_ma, faultLimits.max_ma, 'rgba(239, 68, 68, 0.12)']
+    ].forEach(([from, to, color]) => {
+      const top = y.getPixelForValue(toAxis(to));
+      chart.ctx.fillStyle = color;
+      chart.ctx.fillRect(left, top, right - left, y.getPixelForValue(toAxis(from)) - top);
+    });
+  }
+};
+
+const lineSeries = (label, color, key) => ({
+  label, key, data: [], borderColor: color, backgroundColor: color, borderWidth: 2, borderDash: [5, 4], pointRadius: 2, fill: false, hidden: true
+});
+
 const ctx = document.getElementById('opsChart').getContext('2d');
 const opsChart = new Chart(ctx, {
   type: 'line',
+  plugins: [faultBands],
   data: {
     labels: [],
     datasets: [
       {
-        label: 'Índice de falla',
+        label: 'Diferencia de corriente',
+        key: 'fault_current_ma',
         data: [],
-        borderColor: '#ef4444',
-        backgroundColor: 'rgba(239, 68, 68, 0.18)',
+        borderColor: '#1e3a5f',
+        backgroundColor: '#1e3a5f',
         pointBackgroundColor: [],
         pointBorderColor: '#f8fafc',
         pointRadius: 6,
         pointHoverRadius: 8,
         borderWidth: 3,
-        fill: true,
-        tension: 0.35
-      }
+        fill: false,
+        tension: 0
+      },
+      lineSeries('Conectado', '#2563eb', 'connected_ma'),
+      lineSeries('Desconectado', '#64748b', 'disconnected_ma'),
+      lineSeries('Corriente recibida', '#7c3aed', 'sample_ma')
     ]
   },
   options: {
@@ -528,15 +558,14 @@ const opsChart = new Chart(ctx, {
         callbacks: {
           label: (item) => {
             const point = item.dataset.points?.[item.dataIndex] || {};
-            return [
-              `Índice ${item.parsed.y} · Diferencia: ${formatCurrent(point.fault_current_ma)}`,
-              `Conectado: ${formatCurrent(point.connected_ma)} · Desconectado: ${formatCurrent(point.disconnected_ma)}`
-            ];
+            const text = `${item.dataset.label}: ${formatCurrent(point[item.dataset.key])}`;
+            return item.datasetIndex === 0 ? `${text} · Índice ${point.fault_index}` : text;
           }
         }
       },
       legend: {
         labels: {
+          filter: (item, data) => item.datasetIndex === 0 || !data.datasets[item.datasetIndex].hidden,
           color: '#0f172a'
         }
       }
@@ -553,29 +582,24 @@ const opsChart = new Chart(ctx, {
       },
       y: {
         min: 0,
-        max: 5,
+        max: toAxis(1000),
+        afterBuildTicks: (axis) => {
+          axis.ticks = [...new Set([0, faultLimits.min_ma, 17, 50, faultLimits.critical_ma, 200, 500, faultLimits.max_ma])]
+            .filter((ma) => ma <= faultLimits.max_ma)
+            .sort((a, b) => a - b)
+            .map((ma) => ({ value: toAxis(ma), ma }));
+        },
         ticks: {
-          stepSize: 1,
-          color: '#475569'
+          autoSkip: false,
+          color: '#475569',
+          callback: (_value, index, ticks) => `${ticks[index].ma}${ticks[index].ma === 1000 ? ' (1 A)' : ''}`
         },
         title: {
           display: true,
-          text: 'Índice de falla (0-5)',
+          text: 'Corriente de falla (mA)',
           color: '#475569'
         },
-        grid: { color: 'rgba(148, 163, 184, 0.12)' }
-      },
-      current: {
-        position: 'right',
-        type: 'logarithmic',
-        min: 5,
-        max: 1000,
-        afterBuildTicks: (axis) => {
-          axis.ticks = [5, 17, 50, 100, 200, 500, 1000].filter((value) => value >= axis.min && value <= axis.max).map((value) => ({ value }));
-        },
-        ticks: { color: '#475569', callback: (value) => value === 5 ? '≤5' : String(value) },
-        title: { display: true, text: 'Diferencia de corriente (mA)', color: '#475569' },
-        grid: { drawOnChartArea: false }
+        grid: { color: 'rgba(148, 163, 184, 0.25)' }
       }
     }
   }
@@ -848,17 +872,19 @@ function updateChart(data) {
   const selectedNode = nodes.find((node) => node.id === selectedNodeId) || nodes[0];
   const history = selectedNode?.fault_history || [];
   const dataset = opsChart.data.datasets[0];
+  if (data?.fault_thresholds) faultLimits = data.fault_thresholds;
+  opsChart.options.scales.y.max = toAxis(faultLimits.max_ma);
 
   opsChart.data.labels = history.map((point) => new Date(point.timestamp).toLocaleTimeString('es-PE', { timeZone: 'America/Lima', hour12: false }));
-  dataset.data = history.map((point) => point.fault_index);
-  dataset.points = history;
+  opsChart.data.datasets.forEach((item, index) => {
+    item.points = history;
+    item.data = history.map((point) => toAxis(point[item.key]));
+    item.spanGaps = false;
+    if (index > 0) item.hidden = !item.data.some((value) => value != null);
+  });
   dataset.pointBackgroundColor = history.map((point) => statusColors[point.status] || '#94a3b8');
   dataset.pointRadius = history.length > 20 ? 3 : 6;
-  dataset.label = selectedNode ? `Índice de falla · ${selectedNode.name}` : 'Índice de falla';
-  const limits = data?.fault_thresholds || { min_ma: 5, max_ma: 1000 };
-  opsChart.options.scales.current.min = limits.min_ma;
-  opsChart.options.scales.current.max = limits.max_ma;
-  opsChart.options.scales.current.ticks.callback = (value) => value === limits.min_ma ? `≤${value}` : String(value);
+  dataset.label = selectedNode ? `Diferencia · ${selectedNode.name}` : 'Diferencia de corriente';
   opsChart.update('none');
 }
 
@@ -1239,6 +1265,13 @@ if (nodePanelNodeSelect) {
 
 socket.on('connect', () => {
   setConnectionStatus(true);
+});
+
+// Si el servidor publicó otra versión, recarga la página abierta.
+let appVersion = null;
+socket.on('app_version', (version) => {
+  if (appVersion && appVersion !== version) location.reload();
+  appVersion = version;
 });
 
 socket.on('disconnect', () => {
