@@ -16,7 +16,7 @@ const io = new Server(server, {
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const NODE_ENV = process.env.NODE_ENV || 'development';
-const TELEMETRY_INTERVAL_MS = 180000;
+const TELEMETRY_INTERVAL_MS = 5000;
 let telemetrySource = process.env.TELEMETRY_SOURCE === 'gateway' ? 'gateway' : 'simulator';
 const LIMA_DISTRICTS = [
   'Ancón', 'Ate', 'Barranco', 'Breña', 'Carabayllo', 'Chaclacayo', 'Chorrillos',
@@ -75,6 +75,7 @@ if (fs.existsSync(NETWORK_STORE_PATH)) {
 let networkConfig = networkStore.networkConfig;
 const latestGatewayReadings = new Map();
 const gatewayHistory = new Map();
+const singleSamples = new Map();
 
 function persistNetworkStore(nextStore) {
   fs.mkdirSync(path.dirname(NETWORK_STORE_PATH), { recursive: true });
@@ -138,6 +139,7 @@ function activateNetwork(config) {
   latestTelemetry = null;
   latestGatewayReadings.clear();
   gatewayHistory.clear();
+  singleSamples.clear();
   alertHistory.length = 0;
   latestTechnicianLocation = null;
   technicianLocations.length = 0;
@@ -150,11 +152,25 @@ function activateNetwork(config) {
 let nodeStates = null;
 let activeFault = null;
 
-const FAULT_DURATION_TICKS = 4;
-// Corriente de falla (mA) que equivale al índice máximo (5).
-const configuredMaxCurrent = Number(process.env.FAULT_CURRENT_MAX_MA);
-const FAULT_CURRENT_MAX_MA = configuredMaxCurrent > 0 ? configuredMaxCurrent : 1000;
-const HISTORY_LIMIT = 30;
+const FAULT_DURATION_TICKS = 12;
+const HISTORY_LIMIT = 60;
+// Sin lecturas durante este tiempo, el dashboard marca el nodo "sin señal".
+const STALE_AFTER_MS = 60000;
+// Ventana para estimar la diferencia cuando el nodo envía una sola corriente por mensaje.
+const SINGLE_WINDOW_MS = 90000;
+
+function positiveEnv(name, fallback) {
+  const value = Number(process.env[name]);
+  return value > 0 ? value : fallback;
+}
+
+// Umbrales de la diferencia de corriente (mA) entre neutro conectado y desconectado.
+const FAULT_MIN_MA = positiveEnv('FAULT_MIN_MA', 5);
+const FAULT_CRITICAL_MA = positiveEnv('FAULT_CRITICAL_MA', 100);
+const FAULT_CURRENT_MAX_MA = positiveEnv('FAULT_CURRENT_MAX_MA', 1000);
+if (!(FAULT_MIN_MA < FAULT_CRITICAL_MA && FAULT_CRITICAL_MA <= FAULT_CURRENT_MAX_MA)) {
+  throw new Error('Los umbrales deben cumplir FAULT_MIN_MA < FAULT_CRITICAL_MA <= FAULT_CURRENT_MAX_MA.');
+}
 
 function randomBetween(min, max) {
   return Math.random() * (max - min) + min;
@@ -168,21 +184,56 @@ function formatTimestamp(date = new Date()) {
   return new Date(date).toISOString();
 }
 
-// Índice de falla 0-5, proporcional a la corriente de falla. null = sin dato.
-function faultIndex(currentMa) {
-  if (currentMa == null) return null;
-  return Number(clamp((currentMa / FAULT_CURRENT_MAX_MA) * 5, 0, 5).toFixed(2));
+// Índice 0-5 en escala logarítmica: 0 hasta FAULT_MIN_MA y 5 en FAULT_CURRENT_MAX_MA.
+// Así se distinguen fallas de 17, 100 o 200 mA dentro del rango de 0 a 1000 mA.
+function faultIndex(deltaMa) {
+  if (deltaMa == null) return null;
+  if (deltaMa <= FAULT_MIN_MA) return 0;
+  const ratio = Math.log(deltaMa / FAULT_MIN_MA) / Math.log(FAULT_CURRENT_MAX_MA / FAULT_MIN_MA);
+  return Number(clamp(5 * ratio, 0, 5).toFixed(2));
 }
 
-function statusFromIndex(index) {
-  if (index == null) return 'NO_DATA';
-  if (index >= 4.5) return 'CRITICAL';
-  if (index >= 3) return 'WARNING';
+function statusFromDelta(deltaMa) {
+  if (deltaMa >= FAULT_CRITICAL_MA) return 'CRITICAL';
+  if (deltaMa > FAULT_MIN_MA) return 'WARNING';
   return 'OK';
 }
 
-function addHistory(history, timestamp, currentMa) {
-  return [...(history || []), { timestamp, fault_current_ma: currentMa, fault_index: faultIndex(currentMa) }].slice(-HISTORY_LIMIT);
+const round1 = (value) => Number(value.toFixed(1));
+
+// Par conectado/desconectado medido por el nodo. Si la corriente con el neutro
+// desconectado es claramente mayor, la medición no es coherente y no se concluye.
+function evaluatePair(connectedMa, disconnectedMa) {
+  const delta = round1(connectedMa - disconnectedMa);
+  const base = { method: 'pair', connected_ma: connectedMa, disconnected_ma: disconnectedMa };
+  if (delta < -FAULT_MIN_MA) return { ...base, delta_ma: null, status: 'INDETERMINATE' };
+  const bounded = Math.max(0, delta);
+  return { ...base, delta_ma: bounded, status: statusFromDelta(bounded) };
+}
+
+// Una sola corriente por mensaje: diferencia entre máximo y mínimo de la ventana.
+// Sin variación y con corriente alta no se puede saber si siempre se midió la misma fase.
+function evaluateSamples(samples) {
+  const values = samples.map((sample) => sample.ma);
+  const max = Math.max(...values);
+  const min = Math.min(...values);
+  const base = { method: 'window', connected_ma: max, disconnected_ma: min };
+  const delta = round1(max - min);
+  if (samples.length < 2 || (delta <= FAULT_MIN_MA && max > FAULT_MIN_MA)) {
+    return { ...base, connected_ma: null, disconnected_ma: null, delta_ma: null, status: 'INDETERMINATE' };
+  }
+  return { ...base, delta_ma: delta, status: statusFromDelta(delta) };
+}
+
+function addHistory(history, timestamp, evaluation) {
+  return [...(history || []), {
+    timestamp,
+    fault_current_ma: evaluation.delta_ma,
+    fault_index: faultIndex(evaluation.delta_ma),
+    connected_ma: evaluation.connected_ma,
+    disconnected_ma: evaluation.disconnected_ma,
+    status: evaluation.status
+  }].slice(-HISTORY_LIMIT);
 }
 
 function initNodeStates() {
@@ -199,6 +250,9 @@ function initNodeStates() {
     status: 'OK',
     fault_current_ma: 0,
     fault_index: 0,
+    connected_ma: 0,
+    disconnected_ma: 0,
+    method: 'pair',
     battery_percentage: Math.round(randomBetween(85, 100)),
     fault_history: [],
     life_status: 'Operativo',
@@ -228,14 +282,18 @@ function buildGatewayTelemetry() {
       lat: Number(node.latitude ?? node.lat),
       lng: Number(node.longitude ?? node.lng),
       status,
-      fault_current_ma: measurements.fault_current_ma ?? null,
-      fault_index: faultIndex(measurements.fault_current_ma),
+      fault_current_ma: reading?.evaluation.delta_ma ?? null,
+      fault_index: faultIndex(reading?.evaluation.delta_ma),
+      connected_ma: reading?.evaluation.connected_ma ?? null,
+      disconnected_ma: reading?.evaluation.disconnected_ma ?? null,
+      method: reading?.evaluation.method ?? null,
       battery_percentage: measurements.battery_percentage ?? null,
       fault_history: gatewayHistory.get(id) || [],
-      life_status: status === 'CRITICAL' ? 'Crítico' : status === 'WARNING' ? 'Degradado' : status === 'OK' ? 'Operativo' : 'Sin datos',
+      life_status: status === 'CRITICAL' ? 'Crítico' : status === 'WARNING' ? 'Degradado' : status === 'OK' ? 'Operativo' : status === 'INDETERMINATE' ? 'Indeterminado' : 'Sin datos',
       exact_location: node.address || node.fault_zone || 'Ubicación configurada',
       gateway_id: reading?.gateway_id || null,
-      reading_timestamp: reading?.timestamp || null
+      reading_timestamp: reading?.timestamp || null,
+      received_at: reading?.received_at || null
     };
   });
   const activeNodes = nodeList.filter((node) => ['WARNING', 'CRITICAL'].includes(node.status));
@@ -247,12 +305,14 @@ function buildGatewayTelemetry() {
     timestamp: faultNode?.reading_timestamp || formatTimestamp(),
     environment: NODE_ENV,
     telemetry_source: 'gateway',
-    system_status: !hasReadings ? 'WAITING_GATEWAY' : activeNodes.some((node) => node.status === 'CRITICAL') ? 'CRITICAL' : activeNodes.length ? 'WARNING' : 'NORMAL',
+    system_status: !hasReadings ? 'WAITING_GATEWAY' : activeNodes.some((node) => node.status === 'CRITICAL') ? 'CRITICAL' : activeNodes.length ? 'WARNING' : nodeList.some((node) => node.status === 'OK') ? 'NORMAL' : 'INDETERMINATE',
     metrics: {
       active_alerts_count: activeNodes.length,
       risk_level: riskLevel
     },
-    fault_current_max_ma: FAULT_CURRENT_MAX_MA,
+    fault_thresholds: { min_ma: FAULT_MIN_MA, critical_ma: FAULT_CRITICAL_MA, max_ma: FAULT_CURRENT_MAX_MA },
+    stale_after_ms: STALE_AFTER_MS,
+    server_time: formatTimestamp(),
     geo_nodes: nodeList,
     telemetry_stream: { cpu_usage: 0, network_traffic_mbps: 0, error_rate: 0 },
     predictive_model: { status: hasReadings ? 'gateway-data' : 'waiting', horizon_minutes: 0, anomaly_probability: 0, recommended_action: hasReadings ? 'Análisis basado en lecturas del gateway' : 'Esperando lecturas del gateway' },
@@ -289,16 +349,20 @@ function simulateNodeState() {
   nodeStates = nodeStates.map((node) => {
     const inFault = node.id === activeFault.nodeId;
     const critical = activeFault.severity === 'CRITICAL';
-    const ratio = inFault ? (critical ? randomBetween(0.92, 1) : randomBetween(0.62, 0.86)) : 0;
-    const current = Number((FAULT_CURRENT_MAX_MA * ratio).toFixed(1));
+    const delta = inFault ? (critical ? randomBetween(FAULT_CRITICAL_MA, FAULT_CRITICAL_MA * 2.5) : randomBetween(FAULT_MIN_MA * 3, FAULT_CRITICAL_MA * 0.9)) : randomBetween(0, FAULT_MIN_MA * 0.8);
+    const disconnected = round1(randomBetween(0.5, 2));
+    const evaluation = evaluatePair(round1(disconnected + delta), disconnected);
 
     return {
       ...node,
-      status: inFault ? activeFault.severity : 'OK',
-      fault_current_ma: current,
-      fault_index: faultIndex(current),
-      battery_percentage: Math.max(5, Math.round(node.battery_percentage - randomBetween(0, 0.7))),
-      fault_history: addHistory(node.fault_history, timestamp, current),
+      status: evaluation.status,
+      fault_current_ma: evaluation.delta_ma,
+      fault_index: faultIndex(evaluation.delta_ma),
+      connected_ma: evaluation.connected_ma,
+      disconnected_ma: evaluation.disconnected_ma,
+      received_at: timestamp,
+      battery_percentage: Math.max(5, node.battery_percentage - (Math.random() < 0.01 ? 1 : 0)),
+      fault_history: addHistory(node.fault_history, timestamp, evaluation),
       life_status: !inFault ? 'Operativo' : critical ? 'Crítico' : 'Degradado',
       exact_location: `${node.fault_zone} · ${inFault ? 'falla detectada' : 'sin anomalía detectada'}`
     };
@@ -339,7 +403,9 @@ function generateTelemetryData() {
       active_alerts_count: activeAlertsCount,
       risk_level: riskLevel
     },
-    fault_current_max_ma: FAULT_CURRENT_MAX_MA,
+    fault_thresholds: { min_ma: FAULT_MIN_MA, critical_ma: FAULT_CRITICAL_MA, max_ma: FAULT_CURRENT_MAX_MA },
+    stale_after_ms: STALE_AFTER_MS,
+    server_time: formatTimestamp(),
     geo_nodes: nodeList,
     telemetry_stream: {
       cpu_usage: Number((45 + randomBetween(10, 48)).toFixed(1)),
@@ -369,7 +435,8 @@ function generateTelemetryData() {
       id: `ALERT-${Date.now()}`,
       timestamp: telemetry.timestamp,
       level: faultNode.status,
-      message: `Falla detectada en ${faultNode.name} (${faultNode.district}) · Corriente de falla: ${faultNode.fault_current_ma} mA`,
+      message: `Falla detectada en ${faultNode.name} (${faultNode.district}) · Diferencia de corriente: ${faultNode.fault_current_ma} mA`,
+      simulated: true,
       nodeName: faultNode.name,
       nodeId: faultNode.id,
       fault_current_ma: faultNode.fault_current_ma,
@@ -443,6 +510,9 @@ app.post('/api/v1/telemetry-mode', (req, res) => {
   }
 
   telemetrySource = source;
+  // Las alertas simuladas no deben mezclarse con las mediciones reales.
+  const realAlerts = alertHistory.filter((alert) => !alert.simulated);
+  alertHistory.splice(0, alertHistory.length, ...realAlerts);
   latestTelemetry = source === 'gateway' ? buildGatewayTelemetry() : null;
   if (source === 'simulator') {
     nodeStates = null;
@@ -472,47 +542,67 @@ function ampsToMa(value) {
 function processGatewayReading(payload) {
   const nodeId = String(payload.node_id || '');
   const gatewayId = String(payload.gateway_id || '');
+  const raw = payload.measurements || {};
   const measurements = {
-    fault_current_ma: readMeasurement(payload.measurements?.fault_current_ma ?? ampsToMa(payload.measurements?.fault_current_a), 'fault_current_ma', Infinity),
-    battery_percentage: readMeasurement(payload.measurements?.battery_percentage, 'battery_percentage', 100)
+    current_connected_ma: readMeasurement(raw.current_connected_ma, 'current_connected_ma', Infinity),
+    current_disconnected_ma: readMeasurement(raw.current_disconnected_ma, 'current_disconnected_ma', Infinity),
+    fault_current_ma: readMeasurement(raw.fault_current_ma ?? ampsToMa(raw.fault_current_a), 'fault_current_ma', Infinity),
+    battery_percentage: readMeasurement(raw.battery_percentage, 'battery_percentage', 100)
   };
-  const status = String(payload.status || statusFromIndex(faultIndex(measurements.fault_current_ma))).toUpperCase();
+  const hasConnected = measurements.current_connected_ma !== null;
+  const hasDisconnected = measurements.current_disconnected_ma !== null;
 
   if (!gatewayId || !getConfiguredNodeIds().includes(nodeId)) {
     const error = new Error('El gateway y el nodo deben estar registrados en la red.');
     error.statusCode = 400;
     throw error;
   }
-  // Sin estado ni corriente la lectura se guarda, pero el nodo queda sin dato.
-  if (payload.status && !['OK', 'WARNING', 'CRITICAL'].includes(status)) {
-    const error = new Error('El estado debe ser OK, WARNING o CRITICAL.');
+  if (hasConnected !== hasDisconnected) {
+    const error = new Error('current_connected_ma y current_disconnected_ma deben enviarse juntos.');
     error.statusCode = 400;
     throw error;
   }
 
+  const now = Date.now();
+  const timestamp = payload.timestamp ? new Date(payload.timestamp).toISOString() : formatTimestamp(now);
+  let evaluation = { method: null, connected_ma: null, disconnected_ma: null, delta_ma: null, status: 'NO_DATA' };
+  if (hasConnected) {
+    singleSamples.delete(nodeId);
+    evaluation = evaluatePair(measurements.current_connected_ma, measurements.current_disconnected_ma);
+  } else if (measurements.fault_current_ma !== null) {
+    const samples = [...(singleSamples.get(nodeId) || []), { t: now, ma: measurements.fault_current_ma }]
+      .filter((sample) => now - sample.t <= SINGLE_WINDOW_MS)
+      .slice(-200);
+    singleSamples.set(nodeId, samples);
+    evaluation = evaluateSamples(samples);
+  }
+  // El estado lo decide siempre el servidor; se ignora el que envíe el gateway.
+  const status = evaluation.status;
   const reading = {
     gateway_id: gatewayId,
     node_id: nodeId,
-    timestamp: payload.timestamp ? new Date(payload.timestamp).toISOString() : formatTimestamp(),
+    timestamp,
+    received_at: formatTimestamp(now),
     status,
     measurements,
-    fault_index: faultIndex(measurements.fault_current_ma),
-    alarm: payload.alarm || null
+    evaluation,
+    fault_index: faultIndex(evaluation.delta_ma)
   };
 
   const previousReading = latestGatewayReadings.get(nodeId);
   latestGatewayReadings.set(nodeId, reading);
-  gatewayHistory.set(nodeId, addHistory(gatewayHistory.get(nodeId), reading.timestamp, measurements.fault_current_ma));
-  if (['WARNING', 'CRITICAL'].includes(status) && previousReading?.status !== status) {
+  gatewayHistory.set(nodeId, addHistory(gatewayHistory.get(nodeId), reading.timestamp, evaluation));
+  const severity = { WARNING: 1, CRITICAL: 2 };
+  if ((severity[status] || 0) > (severity[previousReading?.status] || 0)) {
     const node = getConfiguredNodes().find((item, index) => (item.nodeId || `NODE-${String(index + 1).padStart(3, '0')}`) === nodeId);
     alertHistory.push({
       id: `ALERT-${Date.now()}`,
       timestamp: reading.timestamp,
       level: status,
-      message: reading.alarm?.message || `Falla reportada por ${gatewayId} en ${node?.name || nodeId}`,
+      message: `Falla detectada en ${node?.name || nodeId} · Diferencia de corriente: ${evaluation.delta_ma} mA`,
       nodeName: node?.name || nodeId,
       nodeId,
-      fault_current_ma: measurements.fault_current_ma,
+      fault_current_ma: evaluation.delta_ma,
       battery_percentage: measurements.battery_percentage,
       exact_location: node?.address || 'Ubicación configurada',
       risk_level: status === 'CRITICAL' ? 'ALTO' : 'MEDIO'
@@ -551,13 +641,13 @@ app.post('/api/v1/lorawan/telemetry', (req, res) => {
       gateway_id: payload.gateway_id,
       node_id: payload.node_id,
       timestamp: payload.timestamp,
-      status: payload.status,
       measurements: {
+        current_connected_ma: payload.current_connected_ma,
+        current_disconnected_ma: payload.current_disconnected_ma,
         fault_current_ma: payload.fault_current_ma,
         fault_current_a: payload.fault_current_a,
         battery_percentage: payload.battery_percentage
       },
-      alarm: payload.alarm || null,
       lora: {
         rssi: rx.rssi,
         snr: rx.loRaSNR,
@@ -673,18 +763,17 @@ io.on('connection', (socket) => {
     socket.emit('technician_location', latestTechnicianLocation);
   }
 
-  const interval = setInterval(() => {
-    if (telemetrySource === 'simulator') {
-      const data = generateTelemetryData();
-      socket.emit('telemetry_update', data);
-    }
-  }, TELEMETRY_INTERVAL_MS);
-
   socket.on('disconnect', () => {
-    clearInterval(interval);
     console.log('Cliente desconectado del dashboard');
   });
 });
+
+// Un solo reloj de simulación para todos los clientes.
+setInterval(() => {
+  if (telemetrySource === 'simulator' && io.engine.clientsCount > 0) {
+    io.emit('telemetry_update', generateTelemetryData());
+  }
+}, TELEMETRY_INTERVAL_MS);
 
 server.listen(PORT, HOST, () => {
   console.log(`Servidor ejecutándose en http://${HOST}:${PORT} [${NODE_ENV}]`);

@@ -175,10 +175,9 @@ Para la primera prueba, el gateway y el nodo deben estar dentro de `payload`:
   "payload": {
     "gateway_id": "GATEWAY-001",
     "node_id": "NODE-002",
-    "fault_current_ma": 0,
-    "battery_percentage": 87,
-    "status": "OK",
-    "alarm": null
+    "current_connected_ma": 4,
+    "current_disconnected_ma": 3,
+    "battery_percentage": 87
   },
   "payloadMetaData": {
     "fcount": 1024,
@@ -203,7 +202,6 @@ Campos indispensables para esta prueba:
 ```text
 payload.gateway_id = GATEWAY-001
 payload.node_id = NODE-002
-payload.status = OK
 ```
 
 El servidor también extrae desde `payloadMetaData` los datos de calidad LoRaWAN: RSSI, SNR, frecuencia, spreading factor y `fcount`.
@@ -215,10 +213,9 @@ $body = @{
   payload = @{
     gateway_id = "GATEWAY-001"
     node_id = "NODE-002"
-    fault_current_ma = 0
+    current_connected_ma = 4
+    current_disconnected_ma = 3
     battery_percentage = 87
-    status = "OK"
-    alarm = $null
   }
   payloadMetaData = @{
     fcount = 1024
@@ -256,40 +253,39 @@ La primera es el Dashboard, la segunda es el modo técnico web y la tercera es p
 
 ## Trama del RAK y convertidor TEKTELIC
 
-El RAK envía 5 bytes por el FPort 2, con el byte alto primero:
+El RAK envía 6 bytes por el FPort 2, con el byte alto primero. No envía estado:
 
 | Byte | Campo |
 |---|---|
 | 0 | Nodo (`2` = `NODE-002`) |
-| 1 | Estado: 0 OK, 1 WARNING, 2 CRITICAL |
-| 2-3 | Corriente de falla en mA |
-| 4 | Batería en % |
+| 1-2 | Corriente con neutro conectado, en mA |
+| 3-4 | Corriente con neutro desconectado, en mA |
+| 5 | Batería en % |
 
-Ejemplos: OK `0200000057`, crítica 450 mA `020201C257`.
+Ejemplos: 4 y 3 mA (sin falla) `020004000346`; 33 y 4 mA (diferencia 29) `020021000446`.
 
-Convertidor **Custom v2** (sin envolverlo en una función, como los oficiales de TEKTELIC):
+Convertidor **Custom v2** (sin envolverlo en una función, como los oficiales de TEKTELIC). También acepta la trama anterior de 5 bytes:
 
 ```javascript
 var b = input.bytes;
-if (input.fPort !== 2 || b.length !== 5) {
-  return { data: {}, warnings: [], errors: ['Trama invalida'] };
-}
+var error = function (texto) { return { data: {}, warnings: [], errors: [texto] }; };
 var u8 = function (i) { return b[i] & 0xff; };
-var estados = ['OK', 'WARNING', 'CRITICAL'];
-if (u8(1) > 2 || u8(4) > 100) {
-  return { data: {}, warnings: [], errors: ['Valor fuera de rango'] };
-}
-return {
-  data: {
-    gateway_id: 'GATEWAY-001',
-    node_id: 'NODE-' + ('000' + u8(0)).slice(-3),
-    status: estados[u8(1)],
-    fault_current_ma: (u8(2) << 8) | u8(3),
-    battery_percentage: u8(4)
-  },
-  warnings: [],
-  errors: []
+var u16 = function (i) { return (u8(i) << 8) | u8(i + 1); };
+if (input.fPort !== 2 || (b.length !== 6 && b.length !== 5)) return error('Trama invalida');
+var bateria = u8(b.length - 1);
+if (bateria > 100) return error('Bateria fuera de rango');
+var datos = {
+  gateway_id: 'GATEWAY-001',
+  node_id: 'NODE-' + ('000' + u8(0)).slice(-3),
+  battery_percentage: bateria
 };
+if (b.length === 6) {
+  datos.current_connected_ma = u16(1);
+  datos.current_disconnected_ma = u16(3);
+} else {
+  datos.fault_current_ma = u16(2);
+}
+return { data: datos, warnings: [], errors: [] };
 ```
 
 El servidor acepta los campos directamente en `payload` o dentro de `payload.data`.
@@ -360,11 +356,10 @@ El gateway debería enviar un JSON como este:
   "node_id": "NODE-002",
   "timestamp": "2026-09-09T18:00:00.000Z",
   "measurements": {
-    "fault_current_ma": 0,
+    "current_connected_ma": 4,
+    "current_disconnected_ma": 3,
     "battery_percentage": 87
-  },
-  "status": "OK",
-  "alarm": null
+  }
 }
 ```
 
@@ -376,14 +371,9 @@ Cuando exista una falla:
   "node_id": "NODE-002",
   "timestamp": "2026-09-09T18:03:00.000Z",
   "measurements": {
-    "fault_current_ma": 450,
+    "current_connected_ma": 454,
+    "current_disconnected_ma": 4,
     "battery_percentage": 87
-  },
-  "status": "CRITICAL",
-  "alarm": {
-    "code": "FAULT_CURRENT",
-    "message": "Corriente de falla detectada",
-    "severity": "CRITICAL"
   }
 }
 ```
@@ -396,23 +386,31 @@ Cuando exista una falla:
 | `node_id` | String | Sí | Nodo al que pertenece la lectura. |
 | `timestamp` | String | Sí | Fecha y hora ISO 8601. |
 | `measurements` | Object | Sí | Valores eléctricos medidos. |
-| `status` | String | Sí | `OK`, `WARNING` o `CRITICAL`. |
-| `alarm` | Object/null | No | Información de alarma activa. |
-
-Valores aceptados para `status`:
-
-```text
-OK
-WARNING
-CRITICAL
-```
 
 El gateway debe utilizar siempre la misma unidad:
 
-- `fault_current_ma`: corriente de falla en miliamperios (`mA`). `0` cuando no hay falla.
+- `current_connected_ma`: corriente con el neutro conectado, en mA.
+- `current_disconnected_ma`: corriente con el neutro desconectado, en mA.
 - `battery_percentage`: batería del nodo, de 0 a 100 (`%`).
 
-Ambos deben ser números JSON. Si faltan o son `null`, el dashboard muestra `—`. Un valor negativo, un texto o una batería mayor que 100 se rechazan con HTTP `400`. El índice es `min(5, fault_current_ma / FAULT_CURRENT_MAX_MA × 5)`; el máximo por defecto es 1000 mA (1 A) y se cambia con esa variable de entorno en Render. Si no se envía `status`, se deduce: índice ≥ 4.5 `CRITICAL`, ≥ 3 `WARNING`, menor `OK`. Sin estado ni corriente, el nodo queda "Sin lectura". Todavía se acepta `fault_current_a` en amperios.
+Las dos corrientes se envían siempre juntas. Todos son números JSON; un texto, un negativo o una batería mayor que 100 se rechazan con HTTP `400`.
+
+### Algoritmo de falla
+
+El servidor calcula el estado; si el gateway envía `status`, se ignora.
+
+```text
+diferencia = corriente conectado - corriente desconectado
+diferencia <= 5 mA      -> OK (no se distingue de una red sin falla)
+5 mA < diferencia < 100 -> WARNING
+diferencia >= 100 mA    -> CRITICAL
+diferencia < -5 mA      -> INDETERMINATE (medición incoherente)
+índice = 5 x ln(diferencia / 5) / ln(1000 / 5), limitado entre 0 y 5
+```
+
+Los límites se cambian en Render con `FAULT_MIN_MA` (5), `FAULT_CRITICAL_MA` (100) y `FAULT_CURRENT_MAX_MA` (1000).
+
+Si el nodo envía una sola corriente (`fault_current_ma`, o `fault_current_a` en amperios), el servidor estima la diferencia como máximo menos mínimo de los últimos 90 s. Es un modo de respaldo: puede muestrear siempre la misma fase de la conmutación, y en ese caso responde `INDETERMINATE`.
 
 ## Endpoint de telemetría del gateway
 
@@ -470,7 +468,9 @@ El endpoint del gateway debería convertir cada lectura real a un nodo dentro de
   "lng": -77.025,
   "status": "CRITICAL",
   "fault_current_ma": 450,
-  "fault_index": 2.25,
+  "connected_ma": 454,
+  "disconnected_ma": 4,
+  "fault_index": 4.25,
   "battery_percentage": 87,
   "fault_history": [],
   "life_status": "Crítico",
@@ -544,34 +544,7 @@ En modo `gateway`, el servidor no genera fallas simuladas. El Dashboard espera l
 
 ## Frecuencia de envío
 
-El gateway puede enviar lecturas cada:
-
-```text
-5 segundos
-10 segundos
-30 segundos
-1 minuto
-```
-
-La frecuencia debe depender del proyecto y de la capacidad del dispositivo.
-
-El intervalo actual de 3 minutos pertenece a la simulación interna del servidor. Cuando se utilice el gateway real, las lecturas deben actualizarse cuando el gateway las envíe, en lugar de esperar el ciclo del simulador.
-
-No conviene que el gateway espere 3 minutos si se necesita detectar una falla rápidamente.
-
-Una configuración inicial razonable sería:
-
-```text
-Lectura de sensores: cada 10 segundos
-Envío al servidor: cada 10 segundos
-Timeout de gateway: 60 segundos
-```
-
-Si no llega una lectura dentro del timeout, el servidor puede marcar el nodo como:
-
-```text
-WARNING
-```
+Como el neutro se conmuta 1 s conectado y 1 s desconectado, el nodo mide al menos dos ciclos completos y envía ambas corrientes en un mismo mensaje cada 5 a 10 segundos. El dashboard se actualiza por Socket.IO en cuanto llega cada mensaje. Si pasan 60 segundos sin lecturas, el nodo se muestra "sin señal".
 
 ## Autenticación para esta primera prueba
 
@@ -591,11 +564,10 @@ $body = @{
   node_id = "NODE-002"
   timestamp = "2026-09-10T18:00:00.000Z"
   measurements = @{
-    fault_current_ma = 0
+    current_connected_ma = 4
+    current_disconnected_ma = 3
     battery_percentage = 87
   }
-  status = "OK"
-  alarm = $null
 } | ConvertTo-Json -Depth 5
 
 Invoke-RestMethod `
@@ -614,9 +586,9 @@ Respuesta esperada:
   "reading": {
     "gateway_id": "GATEWAY-001",
     "node_id": "NODE-002",
-    "status": "OK",
     "measurements": {
-      "fault_current_ma": 0,
+      "current_connected_ma": 4,
+      "current_disconnected_ma": 3,
       "battery_percentage": 87
     }
   }
@@ -634,15 +606,10 @@ Después de comprobar una lectura `OK`, enviar una lectura crítica para verific
   "gateway_id": "GATEWAY-001",
   "node_id": "NODE-002",
   "timestamp": "2026-09-10T18:03:00.000Z",
-  "status": "CRITICAL",
   "measurements": {
-    "fault_current_ma": 450,
+    "current_connected_ma": 454,
+    "current_disconnected_ma": 4,
     "battery_percentage": 87
-  },
-  "alarm": {
-    "code": "FAULT_CURRENT",
-    "message": "Corriente de falla detectada",
-    "severity": "CRITICAL"
   }
 }
 ```
@@ -658,8 +625,8 @@ Resultado esperado:
 Para simular la recuperación, enviar nuevamente el mismo JSON cambiando:
 
 ```json
-"status": "OK",
-"alarm": null
+"current_connected_ma": 4,
+"current_disconnected_ma": 3
 ```
 
 La alarma del Dashboard desaparecerá cuando todos los nodos reporten estado `OK`.
@@ -675,11 +642,10 @@ curl -X POST \
     "node_id": "NODE-002",
     "timestamp": "2026-09-10T18:00:00.000Z",
     "measurements": {
-      "fault_current_ma": 0,
+      "current_connected_ma": 4,
+      "current_disconnected_ma": 3,
       "battery_percentage": 87
-    },
-    "status": "OK",
-    "alarm": null
+    }
   }'
 ```
 
@@ -750,11 +716,11 @@ Antes de conectar el gateway real, se deben tener presentes estas limitaciones d
 - [ ] Agregar API key en una etapa posterior.
 - [x] Validar `gateway_id`.
 - [x] Validar `node_id`.
-- [x] Validar el estado `OK`, `WARNING` o `CRITICAL`.
+- [x] Calcular el estado con la diferencia de corriente.
 - [x] Guardar la última lectura por nodo.
 - [x] Convertir la lectura al formato `geo_nodes`.
 - [x] Emitir `telemetry_update`.
-- [x] Registrar alertas cuando `status` sea `WARNING` o `CRITICAL`.
+- [x] Registrar alertas cuando el estado calculado sea `WARNING` o `CRITICAL`.
 - [ ] Implementar timeout de comunicación.
 
 ### Dashboard

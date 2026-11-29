@@ -786,6 +786,7 @@ input {
   color: #526784;
   font-size: 0.82rem;
   font-weight: 600;
+  flex-wrap: wrap;
 }
 
 .node-card p,

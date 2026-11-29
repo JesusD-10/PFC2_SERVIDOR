@@ -86,7 +86,7 @@ function renderScalePanel() {
   });
   document.getElementById('scale-points').replaceChildren(...points);
   const reading = window.currentTelemetryData?.geo_nodes?.find(node => node.id === scaleNode.value);
-  const state = { OK: 'Operativo', CRITICAL: 'Crítico', WARNING: 'Advertencia', NO_DATA: 'Sin lectura' };
+  const state = { OK: 'Operativo', CRITICAL: 'Crítico', WARNING: 'Advertencia', NO_DATA: 'Sin lectura', INDETERMINATE: 'Indeterminado' };
   document.getElementById('scale-reading').textContent = `${scaleNode.value} · Radio de prueba: 3 m · Estado: ${state[reading?.status] || 'Sin lectura'}`;
 }
 
@@ -267,7 +267,7 @@ function syncNodeDistrictDefaults() {
 
 function updateMobileNodes(nodes) {
   if (!mobileNodeSelect) return;
-  mobileNodeSelect.innerHTML = nodes.map((node) => `<option value="${node.id}">${node.name}</option>`).join('');
+  setOptions(mobileNodeSelect, nodes.map((node) => `<option value="${node.id}">${node.name}</option>`).join(''));
 }
 
 function updateFailureAlarm(nodes) {
@@ -294,7 +294,7 @@ function populateDistrictSelectors(nodes = []) {
     .join('');
 
   [districtSelect, nodePanelDistrictSelect].filter(Boolean).forEach((select) => {
-    select.innerHTML = options;
+    setOptions(select, options);
   });
 
   if (districtSelect && [...districtSelect.options].some((option) => option.value === currentDistrict)) {
@@ -315,9 +315,9 @@ function updatePanelNodeSelector(nodes) {
   const districtName = nodePanelDistrictSelect?.value || 'Lima Metropolitana';
   const filtered = districtName === 'Lima Metropolitana' ? nodes : nodes.filter((node) => node.district === districtName);
   const currentNode = nodePanelNodeSelect.value;
-  nodePanelNodeSelect.innerHTML = filtered.length
+  setOptions(nodePanelNodeSelect, filtered.length
     ? filtered.map((node) => `<option value="${node.id}">${node.name} (${node.status})</option>`).join('')
-    : '<option value="">Sin nodos en este distrito</option>';
+    : '<option value="">Sin nodos en este distrito</option>');
   nodePanelNodeSelect.disabled = !filtered.length;
   if (filtered.some((node) => node.id === currentNode)) {
     nodePanelNodeSelect.value = currentNode;
@@ -329,9 +329,9 @@ function updatePanelNodeSelector(nodes) {
 function updateLocationNodeSelector(nodes) {
   if (!locationNodeSelect) return;
   const currentNode = locationNodeSelect.value;
-  locationNodeSelect.innerHTML = nodes.length
+  setOptions(locationNodeSelect, nodes.length
     ? nodes.map((node) => `<option value="${node.id}">${node.id} · ${node.name}</option>`).join('')
-    : '<option value="">Sin nodos configurados</option>';
+    : '<option value="">Sin nodos configurados</option>');
   locationNodeSelect.disabled = !nodes.length;
   if (nodes.some((node) => node.id === currentNode)) {
     locationNodeSelect.value = currentNode;
@@ -462,11 +462,32 @@ const LimaBounds = L.latLngBounds([
   [-12.5, -76.7]
 ]);
 
-function indexColor(value) {
-  if (value >= 4.5) return '#ef4444';
-  if (value >= 3) return '#f59e0b';
-  if (value >= 1.5) return '#38bdf8';
-  return '#22c55e';
+const statusColors = { OK: '#22c55e', WARNING: '#f59e0b', CRITICAL: '#ef4444' };
+
+function readingAge(node) {
+  const data = window.currentTelemetryData;
+  if (!node?.received_at || !data?.server_time) return null;
+  return Math.max(0, Date.parse(data.server_time) - Date.parse(node.received_at) + Date.now() - (data.arrived_at || Date.now()));
+}
+
+function isStale(node) {
+  const age = readingAge(node);
+  return age != null && age > (window.currentTelemetryData.stale_after_ms || 60000);
+}
+
+function formatAge(node) {
+  const age = readingAge(node);
+  if (age == null) return 'Sin lecturas';
+  const seconds = Math.round(age / 1000);
+  const text = seconds < 60 ? `hace ${seconds} s` : `hace ${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+  return `${text}${isStale(node) ? ' · sin señal' : ''}`;
+}
+
+// Reescribe un selector solo si cambió, para no cerrarlo mientras se usa.
+function setOptions(select, html) {
+  if (select.dataset.html === html) return;
+  select.innerHTML = html;
+  select.dataset.html = html;
 }
 
 function formatCurrent(value) {
@@ -505,7 +526,13 @@ const opsChart = new Chart(ctx, {
     plugins: {
       tooltip: {
         callbacks: {
-          label: (item) => `Índice ${item.parsed.y} · Corriente de falla: ${formatCurrent(item.dataset.currents?.[item.dataIndex])}`
+          label: (item) => {
+            const point = item.dataset.points?.[item.dataIndex] || {};
+            return [
+              `Índice ${item.parsed.y} · Diferencia: ${formatCurrent(point.fault_current_ma)}`,
+              `Conectado: ${formatCurrent(point.connected_ma)} · Desconectado: ${formatCurrent(point.disconnected_ma)}`
+            ];
+          }
         }
       },
       legend: {
@@ -540,10 +567,14 @@ const opsChart = new Chart(ctx, {
       },
       current: {
         position: 'right',
-        min: 0,
+        type: 'logarithmic',
+        min: 5,
         max: 1000,
-        ticks: { count: 6, color: '#475569' },
-        title: { display: true, text: 'Corriente de falla (mA)', color: '#475569' },
+        afterBuildTicks: (axis) => {
+          axis.ticks = [5, 17, 50, 100, 200, 500, 1000].filter((value) => value >= axis.min && value <= axis.max).map((value) => ({ value }));
+        },
+        ticks: { color: '#475569', callback: (value) => value === 5 ? '≤5' : String(value) },
+        title: { display: true, text: 'Diferencia de corriente (mA)', color: '#475569' },
         grid: { drawOnChartArea: false }
       }
     }
@@ -571,6 +602,7 @@ function showPanel(panelId) {
   if (document.getElementById(panelId)?.contains(map.getContainer())) {
     setTimeout(() => {
       map.invalidateSize();
+      map.lastView = null;
       if (window.currentTelemetryData) renderMap(window.currentTelemetryData);
     }, 0);
   }
@@ -742,7 +774,11 @@ function renderLocationMap(data) {
     Estado: ${node.status}
   `).openPopup();
 
-  locationMap.setView([node.lat, node.lng], isTestNetwork() ? 23 : 15);
+  const view = `${node.id}|${node.lat}|${node.lng}`;
+  if (locationMap.lastView !== view) {
+    locationMap.lastView = view;
+    locationMap.setView([node.lat, node.lng], isTestNetwork() ? 23 : 15);
+  }
 }
 
 if (locationNodeSelect) {
@@ -764,9 +800,9 @@ function updateNodeSelector(nodes) {
   const districtName = districtSelect.value;
   const filtered = districtName === 'Lima Metropolitana' ? nodes : nodes.filter((node) => node.district === districtName);
 
-  nodeSelect.innerHTML = '';
-
   if (!filtered.length) {
+    delete nodeSelect.dataset.html;
+    nodeSelect.innerHTML = '';
     const option = document.createElement('option');
     option.value = '';
     option.textContent = 'Sin nodos disponibles';
@@ -777,16 +813,9 @@ function updateNodeSelector(nodes) {
     return;
   }
 
-  filtered.forEach((node) => {
-    const option = document.createElement('option');
-    option.value = node.id;
-    option.textContent = `${node.name} (${node.status})`;
-    if (node.id === selectedNodeId || (!selectedNodeId && option.value)) {
-      option.selected = true;
-      selectedNodeId = node.id;
-    }
-    nodeSelect.appendChild(option);
-  });
+  setOptions(nodeSelect, filtered.map((node) => `<option value="${node.id}">${node.name} (${node.status})</option>`).join(''));
+  if (!filtered.some((node) => node.id === selectedNodeId)) selectedNodeId = filtered[0].id;
+  nodeSelect.value = selectedNodeId;
 
   nodeSelect.disabled = false;
 }
@@ -822,10 +851,14 @@ function updateChart(data) {
 
   opsChart.data.labels = history.map((point) => new Date(point.timestamp).toLocaleTimeString('es-PE', { timeZone: 'America/Lima', hour12: false }));
   dataset.data = history.map((point) => point.fault_index);
-  dataset.currents = history.map((point) => point.fault_current_ma);
-  dataset.pointBackgroundColor = history.map((point) => indexColor(point.fault_index));
+  dataset.points = history;
+  dataset.pointBackgroundColor = history.map((point) => statusColors[point.status] || '#94a3b8');
+  dataset.pointRadius = history.length > 20 ? 3 : 6;
   dataset.label = selectedNode ? `Índice de falla · ${selectedNode.name}` : 'Índice de falla';
-  opsChart.options.scales.current.max = data?.fault_current_max_ma || 1000;
+  const limits = data?.fault_thresholds || { min_ma: 5, max_ma: 1000 };
+  opsChart.options.scales.current.min = limits.min_ma;
+  opsChart.options.scales.current.max = limits.max_ma;
+  opsChart.options.scales.current.ticks.callback = (value) => value === limits.min_ma ? `≤${value}` : String(value);
   opsChart.update('none');
 }
 
@@ -887,7 +920,8 @@ function renderMap(data) {
       <b>${node.name}</b><br>
       Distrito: ${node.district}<br>
       Estado: ${node.status}<br>
-      Corriente de falla: ${formatCurrent(node.fault_current_ma)}<br>
+      Diferencia: ${formatCurrent(node.fault_current_ma)}<br>
+      Conectado: ${formatCurrent(node.connected_ma)} · Desconectado: ${formatCurrent(node.disconnected_ma)}<br>
       Batería: ${formatBattery(node.battery_percentage)}<br>
       ${isTestNetwork() ? (node.id === networkConfig.substation.nodeId ? 'Central de prueba' : 'A 3 m de la central') : 'Rango: 2.0 km aprox.'}
     `);
@@ -895,7 +929,9 @@ function renderMap(data) {
     return safeZone;
   });
 
-  if (existingNodes.length > 0) {
+  const view = visibleNodes.map((node) => `${node.id},${node.lat},${node.lng}`).join('|');
+  if (existingNodes.length > 0 && map.lastView !== view) {
+    map.lastView = view;
     const groupBounds = L.featureGroup(existingNodes).getBounds();
     map.fitBounds(groupBounds.pad(0.4), { maxZoom: isTestNetwork() ? 24 : 19 });
   }
@@ -923,6 +959,9 @@ function getNodeHealthMeta(node) {
   const status = String(node?.status || 'OK').toUpperCase();
   if (status === 'NO_DATA') {
     return { label: 'Sin lectura', className: 'no-data', detail: 'Aún no se reciben lecturas de este nodo' };
+  }
+  if (status === 'INDETERMINATE') {
+    return { label: 'Indeterminado', className: 'no-data', detail: 'Falta comparar las corrientes con neutro conectado y desconectado' };
   }
   if (status === 'CRITICAL') {
     return { label: 'Crítico', className: 'critical', detail: 'Riesgo máximo de interrupción' };
@@ -956,8 +995,11 @@ function renderNodeHealthSummary(data) {
       </div>
       <p>${health.detail}</p>
       <div class="health-metrics">
-        <span>Corriente de falla: ${formatCurrent(node.fault_current_ma)}</span>
+        <span>Diferencia: ${formatCurrent(node.fault_current_ma)}${node.method === 'window' && node.fault_current_ma != null ? ' (estimada)' : ''}</span>
+        <span>Conectado: ${formatCurrent(node.connected_ma)}</span>
+        <span>Desconectado: ${formatCurrent(node.disconnected_ma)}</span>
         <span>Batería: ${formatBattery(node.battery_percentage)}</span>
+        <span data-age="${node.id}">${formatAge(node)}</span>
       </div>
     </div>
   `;
@@ -978,8 +1020,11 @@ function renderNodeList(data) {
               <span class="chip ${health.className}">${health.label}</span>
             </div>
             <div class="node-meta">
-              <span>Corriente de falla: ${formatCurrent(node.fault_current_ma)}</span>
+              <span>Diferencia: ${formatCurrent(node.fault_current_ma)}${node.method === 'window' && node.fault_current_ma != null ? ' (estimada)' : ''}</span>
+        <span>Conectado: ${formatCurrent(node.connected_ma)}</span>
+        <span>Desconectado: ${formatCurrent(node.disconnected_ma)}</span>
               <span>Batería: ${formatBattery(node.battery_percentage)}</span>
+        <span data-age="${node.id}">${formatAge(node)}</span>
             </div>
           </article>
         `;
@@ -1065,7 +1110,15 @@ async function loadAlertHistory() {
   }
 }
 
+setInterval(() => {
+  document.querySelectorAll('[data-age]').forEach((element) => {
+    const node = window.currentTelemetryData?.geo_nodes?.find((item) => item.id === element.dataset.age);
+    element.textContent = formatAge(node);
+  });
+}, 1000);
+
 function updateDashboard(data) {
+  data.arrived_at = data.arrived_at || Date.now();
   if (!networkConfig || !Array.isArray(data?.geo_nodes) || !data.geo_nodes.length) return;
   window.currentTelemetryData = data;
   if (document.getElementById('escala-menor').classList.contains('active')) renderScalePanel();
@@ -1147,6 +1200,7 @@ if (nodePanelDistrictSelect) {
     districtSelect.value = nodePanelDistrictSelect.value;
     const currentNodes = getFilteredNodes(window.currentTelemetryData, nodePanelDistrictSelect.value);
     if (!currentNodes.length) {
+      delete nodePanelNodeSelect.dataset.html;
       nodePanelNodeSelect.innerHTML = '<option value="">Sin nodos disponibles</option>';
       nodePanelNodeSelect.disabled = true;
       renderNodeHealthSummary(window.currentTelemetryData || { geo_nodes: [] });
@@ -1155,6 +1209,7 @@ if (nodePanelDistrictSelect) {
     }
 
     nodePanelNodeSelect.disabled = false;
+    delete nodePanelNodeSelect.dataset.html;
     nodePanelNodeSelect.innerHTML = currentNodes.map((node) => `<option value="${node.id}">${node.name}</option>`).join('');
     nodePanelNodeSelect.value = currentNodes[0].id;
     selectedNodeId = currentNodes[0].id;
@@ -1191,6 +1246,7 @@ socket.on('disconnect', () => {
 });
 
 socket.on('telemetry_update', (data) => {
+  data.arrived_at = Date.now();
   window.currentTelemetryData = data;
   updateDashboard(data);
   renderDistrictSummary(data);
