@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Dashboard Operativo - Inteligencia Predictiva</title>
+    <title>Dashboard Operativo - Monitoreo eléctrico</title>
     <meta
       name="description"
       content="Dashboard profesional para monitoreo operativo, alertas y soporte predictivo con IA."
@@ -98,10 +98,10 @@
 
             <div class="summary-card compact">
               <div class="summary-label">
-                <i class="fa-solid fa-brain"></i>
-                <span>Análisis del modelo</span>
+                <i class="fa-solid fa-magnifying-glass-chart"></i>
+                <span>Análisis de la falla</span>
               </div>
-              <p id="prediction-status">Análisis operativo pendiente de datos.</p>
+              <div id="prediction-status" aria-live="polite">Pendiente de datos.</div>
             </div>
 
             <div class="summary-card compact">
@@ -316,6 +316,7 @@
     <script src="/socket.io/socket.io.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="/js/analysis.js"></script>
     <script src="/js/main.js"></script>
   </body>
 </html>

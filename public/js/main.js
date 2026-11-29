@@ -31,7 +31,6 @@ const nodeLifeStatusEl = document.getElementById('nodeLifeStatus');
 const locationNodeSelect = document.getElementById('locationNodeSelect');
 const alertListEl = document.getElementById('alertList');
 const districtSummaryEl = document.getElementById('districtSummary');
-const predictionDetailEl = document.getElementById('predictionDetail');
 const panels = document.querySelectorAll('.content-panel');
 const networkForm = document.getElementById('network-form');
 const networkScale = document.getElementById('network-scale');
@@ -872,6 +871,7 @@ function updateSelectedNodeInfo(nodeData) {
     return;
   }
 
+  renderAnalysis();
   selectedNodeInfoEl.textContent = `${nodeData.name} · Corriente de falla: ${formatFault(nodeData)}`;
 }
 
@@ -1114,33 +1114,26 @@ function renderDistrictSummary(data) {
     : '<div class="empty-state">No hay nodos eléctricos disponibles en este distrito.</div>';
 }
 
-function renderPredictionDetail(data) {
-  if (!predictionDetailEl) return;
+let lastAnalysisKey = null;
 
-  const prediction = data.predictive_model || {};
-  const faultContext = data.fault_context || {};
+// Explica el estado del nodo seleccionado y qué se recomienda hacer.
+function renderAnalysis() {
+  const node = window.currentTelemetryData?.geo_nodes?.find((item) => item.id === selectedNodeId);
+  if (!node) return;
+  const analysis = analyzeNode(node, { limits: faultLimits, stale: isStale(node) });
+  if (window.currentTelemetryData.telemetry_source !== 'gateway') analysis.title = `Simulación · ${analysis.title}`;
+  const key = JSON.stringify([node.id, analysis]);
+  if (key === lastAnalysisKey) return;
+  lastAnalysisKey = key;
 
-  predictionDetailEl.innerHTML = `
-    <div class="prediction-box">
-      <div class="prediction-row">
-        <span>Probabilidad de anomalía</span>
-        <strong>${((prediction.anomaly_probability || 0) * 100).toFixed(0)}%</strong>
-      </div>
-      <div class="prediction-row">
-        <span>Horizon</span>
-        <strong>${prediction.horizon_minutes || 15} min</strong>
-      </div>
-      <div class="prediction-row">
-        <span>Zona crítica</span>
-        <strong>${faultContext.node_name || 'Sin nodo crítico'}</strong>
-      </div>
-      <div class="prediction-row">
-        <span>Recomendación</span>
-        <strong>${prediction.recommended_action || 'Mantener observación'}</strong>
-      </div>
-    </div>
-  `;
+  const make = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
+  const title = make('strong', analysis.title);
+  title.className = `analysis-title ${analysis.level}`;
+  const list = document.createElement('ul');
+  analysis.actions.forEach((action) => list.append(make('li', action)));
+  predictionStatusEl.replaceChildren(title, make('b', 'Por qué'), make('span', analysis.cause), make('b', 'Qué hacer'), list);
 }
+setInterval(renderAnalysis, 1000);
 
 async function loadAlertHistory() {
   try {
@@ -1167,23 +1160,17 @@ function updateDashboard(data) {
   window.currentTelemetryData = data;
   if (document.getElementById('escala-menor').classList.contains('active')) renderScalePanel();
   const metrics = data.metrics || {};
-  const prediction = data.predictive_model || {};
 
   const latestReading = data.telemetry_source === 'gateway'
     ? Math.max(...data.geo_nodes.map(node => Date.parse(node.reading_timestamp) || 0))
     : data.timestamp;
   lastUpdateEl.textContent = formatTimestamp(latestReading);
 
-  if (prediction.status) {
-    predictionStatusEl.textContent = `Estado: ${prediction.recommended_action}`;
-  }
-
   const nodes = data.geo_nodes || [];
   updateFailureAlarm(nodes);
   populateDistrictSelectors(nodes);
   renderNodeList(data);
   renderDistrictSummary(data);
-  renderPredictionDetail(data);
   updateNodeSelector(nodes);
   updatePanelNodeSelector(nodes);
   updateLocationNodeSelector(nodes);
@@ -1194,6 +1181,7 @@ function updateDashboard(data) {
   }
 
   updateChart(data);
+  renderAnalysis();
   renderMap(data);
   renderLocationMap(data);
   updateMobileNodes(nodes);
@@ -1303,7 +1291,6 @@ socket.on('telemetry_update', (data) => {
   window.currentTelemetryData = data;
   updateDashboard(data);
   renderDistrictSummary(data);
-  renderPredictionDetail(data);
   renderNodeList(data);
   loadAlertHistory();
 });

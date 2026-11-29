@@ -404,7 +404,7 @@ input {
 
 .controls-panel {
   display: grid;
-  grid-template-columns: 220px 1fr 1fr;
+  grid-template-columns: 220px minmax(0, 2.4fr) minmax(0, 1fr);
   gap: 16px;
   margin-bottom: 20px;
   padding: 18px;
@@ -1117,3 +1117,22 @@ input {
   justify-content: space-between;
   font-weight: 500;
 }
+
+#prediction-status {
+  color: #334155;
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+
+#prediction-status b,
+#prediction-status span,
+.analysis-title {
+  display: block;
+}
+
+#prediction-status b { margin-top: 6px; color: #3d5878; }
+#prediction-status ul { margin: 2px 0 0; padding-left: 18px; }
+.analysis-title { font-size: 1rem; color: #475569; }
+.analysis-title.ok { color: #1d7c4d; }
+.analysis-title.warning { color: #ae6706; }
+.analysis-title.critical { color: #b42318; }

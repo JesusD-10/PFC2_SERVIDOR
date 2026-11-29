@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const { randomUUID } = require('crypto');
 const { Server } = require('socket.io');
+const analyzeNode = require('./public/js/analysis.js');
 
 const app = express();
 const server = http.createServer(app);
@@ -307,7 +308,6 @@ function buildGatewayTelemetry() {
     server_time: formatTimestamp(),
     geo_nodes: nodeList,
     telemetry_stream: { cpu_usage: 0, network_traffic_mbps: 0, error_rate: 0 },
-    predictive_model: { status: hasReadings ? 'gateway-data' : 'waiting', horizon_minutes: 0, anomaly_probability: 0, recommended_action: hasReadings ? 'Análisis basado en lecturas del gateway' : 'Esperando lecturas del gateway' },
     fault_context: faultNode ? { node_id: faultNode.id, node_name: faultNode.name, district: faultNode.district, fault_current_ma: faultNode.fault_current_ma, exact_location: faultNode.exact_location } : {}
   };
 }
@@ -380,7 +380,6 @@ function generateTelemetryData() {
       metrics: { active_alerts_count: 0, risk_level: 'BAJO' },
       geo_nodes: [],
       telemetry_stream: { cpu_usage: 0, network_traffic_mbps: 0, error_rate: 0 },
-      predictive_model: { status: 'disabled', horizon_minutes: 0, anomaly_probability: 0, recommended_action: 'Configure la red eléctrica para iniciar el monitoreo' },
       fault_context: {}
     };
     latestTelemetry = emptyTelemetry;
@@ -410,12 +409,6 @@ function generateTelemetryData() {
       cpu_usage: Number((45 + randomBetween(10, 48)).toFixed(1)),
       network_traffic_mbps: Math.floor(randomBetween(140, 780)),
       error_rate: Number((0.01 + randomBetween(0.01, 0.08)).toFixed(4))
-    },
-    predictive_model: {
-      status: 'training-ready',
-      horizon_minutes: 15,
-      anomaly_probability: Number((0.08 + randomBetween(0.05, 0.42)).toFixed(2)),
-      recommended_action: riskLevel === 'ALTO' ? 'Revisar los nodos con corriente de falla' : 'Mantener observación del patrón actual'
     },
     fault_context: {
       node_id: faultNode.id,
@@ -736,18 +729,19 @@ app.post('/api/v1/location', (req, res) => {
 
 app.post('/api/v1/ai/analyze', (req, res) => {
   const eventData = req.body?.eventData || req.body || {};
-  const nodeName = eventData.nodeName || eventData.name || 'Nodo operativo';
-  const faultCurrent = eventData.fault_current_ma;
-  const exactLocation = eventData.exactLocation || eventData.exact_location || 'zona de servicio principal';
-
+  const current = latestTelemetry?.geo_nodes?.find((node) => node.id === (eventData.nodeId || eventData.node_id));
+  if (!current) return res.status(404).json({ error: 'El nodo no existe en la red activa.' });
+  const stale = current.received_at ? Date.now() - Date.parse(current.received_at) > STALE_AFTER_MS : false;
+  const analysis = analyzeNode(current, { limits: { min_ma: FAULT_MIN_MA, critical_ma: FAULT_CRITICAL_MA }, stale });
   const aiResponse = {
-    summary: `Falla detectada en ${nodeName}. Corriente de falla: ${faultCurrent == null ? 'sin dato' : `${faultCurrent} mA`}. Ubicación: ${exactLocation}.`,
-    probableCause: 'Se registró corriente de falla en el nodo afectado.',
-    recommendation: 'Valide la integridad física de la línea, revise registros de infraestructura y prepare una respuesta inmediata antes de que la falla escale.',
+    method: 'rules',
+    summary: `${current.name}: ${analysis.title}.`,
+    probableCause: analysis.cause,
+    recommendation: analysis.actions.join(' '),
     generatedAt: formatTimestamp()
   };
 
-  res.json(aiResponse);
+  return res.json(aiResponse);
 });
 
 app.get('/mobile', (_req, res) => {
