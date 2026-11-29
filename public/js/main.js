@@ -498,7 +498,7 @@ function formatCurrent(value) {
 function formatFault(node) {
   const value = node?.fault_current_ma;
   if (value == null) return node?.status === 'INDETERMINATE' ? 'Esperando cambio del neutro' : '—';
-  return value > faultLimits.min_ma ? formatCurrent(value) : `Sin falla (${formatCurrent(value)})`;
+  return `${value > faultLimits.min_ma ? formatCurrent(value) : `Sin falla (${formatCurrent(value)})`}${node.provisional ? ' · provisional' : ''}`;
 }
 
 function faultDisplay(node) {
@@ -509,7 +509,7 @@ function faultDisplay(node) {
         <span>Corriente de falla</span>
         <strong>${formatFault(node)}</strong>
         <div class="fault-bar"><i style="width:${width.toFixed(1)}%"></i></div>
-        <small>0 mA<b>${faultLimits.max_ma === 1000 ? '1 A' : `${faultLimits.max_ma} mA`}</b></small>
+        <small>0 mA<b>${faultLimits.max_ma} mA</b></small>
       </div>`;
 }
 
@@ -517,8 +517,8 @@ function formatBattery(value) {
   return value == null ? '—' : `${value}%`;
 }
 
-// Eje uniforme de 0 a 1000 mA (1 A).
-let faultLimits = { min_ma: 5, critical_ma: 100, max_ma: 1000 };
+// Eje uniforme de 0 a 100 mA.
+let faultLimits = { min_ma: 5, critical_ma: 50, max_ma: 100 };
 const toAxis = (ma) => ma == null ? null : Math.max(0, Math.min(ma, faultLimits.max_ma));
 
 const faultBands = {
@@ -572,7 +572,8 @@ const opsChart = new Chart(ctx, {
           label: (item) => {
             const point = item.dataset.points?.[item.dataIndex] || {};
             return [
-              `${item.dataset.label}: ${formatCurrent(point.fault_current_ma)}`,
+              `${item.dataset.label}: ${formatCurrent(point.fault_current_ma)}${point.provisional ? ' (provisional)' : ''}`,
+              `Última lectura: ${formatCurrent(point.sample_ma)}`,
               `Conectado: ${formatCurrent(point.connected_ma)} · Desconectado: ${formatCurrent(point.disconnected_ma)}`
             ];
           }
@@ -596,7 +597,7 @@ const opsChart = new Chart(ctx, {
       },
       y: {
         min: 0,
-        max: toAxis(1000),
+        max: toAxis(100),
         afterBuildTicks: (axis) => {
           const step = faultLimits.max_ma / 10;
           axis.ticks = Array.from({ length: 11 }, (_item, index) => ({ value: index * step, ma: index * step }));
@@ -604,7 +605,7 @@ const opsChart = new Chart(ctx, {
         ticks: {
           autoSkip: false,
           color: '#475569',
-          callback: (_value, index, ticks) => `${ticks[index].ma}${ticks[index].ma === 1000 ? ' (1 A)' : ''}`
+          callback: (_value, index, ticks) => String(ticks[index].ma)
         },
         title: {
           display: true,
@@ -1035,7 +1036,7 @@ function renderNodeHealthSummary(data) {
       <p>${health.detail}</p>
       ${faultDisplay(node)}
       <div class="health-metrics">
-        ${node.method ? `<span>Última lectura: ${formatCurrent(node.sample_ma)}</span><span>Conectado: ${formatCurrent(node.connected_ma)}</span><span>Desconectado: ${formatCurrent(node.disconnected_ma)}</span>` : ''}
+        ${node.method ? `<span>Última lectura: ${formatCurrent(node.sample_ma)}</span><span>Conectado: ${formatCurrent(node.connected_ma)}</span><span>Desconectado: ${node.provisional ? 'sin dato (se usa 0 mA)' : formatCurrent(node.disconnected_ma)}</span>` : ''}
         <span>Batería: ${formatBattery(node.battery_percentage)}</span>
         <span data-age="${node.id}">${formatAge(node)}</span>
       </div>
@@ -1059,7 +1060,7 @@ function renderNodeList(data) {
             </div>
             ${faultDisplay(node)}
             <div class="node-meta">
-        ${node.method ? `<span>Última lectura: ${formatCurrent(node.sample_ma)}</span><span>Conectado: ${formatCurrent(node.connected_ma)}</span><span>Desconectado: ${formatCurrent(node.disconnected_ma)}</span>` : ''}
+        ${node.method ? `<span>Última lectura: ${formatCurrent(node.sample_ma)}</span><span>Conectado: ${formatCurrent(node.connected_ma)}</span><span>Desconectado: ${node.provisional ? 'sin dato (se usa 0 mA)' : formatCurrent(node.disconnected_ma)}</span>` : ''}
               <span>Batería: ${formatBattery(node.battery_percentage)}</span>
         <span data-age="${node.id}">${formatAge(node)}</span>
             </div>
@@ -1278,6 +1279,7 @@ if (nodePanelNodeSelect) {
 
 socket.on('connect', () => {
   setConnectionStatus(true);
+  fetch('/api/v1/metrics').then((response) => response.json()).then(updateDashboard).catch(() => {});
 });
 
 // Si el servidor publicó otra versión, recarga la página abierta.

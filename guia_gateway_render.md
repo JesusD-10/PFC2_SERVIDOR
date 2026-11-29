@@ -371,7 +371,7 @@ Cuando exista una falla:
   "node_id": "NODE-002",
   "timestamp": "2026-09-09T18:03:00.000Z",
   "measurements": {
-    "current_connected_ma": 454,
+    "current_connected_ma": 84,
     "current_disconnected_ma": 4,
     "battery_percentage": 87
   }
@@ -402,15 +402,15 @@ El servidor calcula el estado; si el gateway envía `status`, se ignora.
 ```text
 diferencia = corriente conectado - corriente desconectado
 diferencia <= 5 mA      -> OK (no se distingue de una red sin falla)
-5 mA < diferencia < 100 -> WARNING
-diferencia >= 100 mA    -> CRITICAL
+5 mA < diferencia < 50  -> WARNING
+diferencia >= 50 mA     -> CRITICAL
 diferencia < -5 mA      -> INDETERMINATE (medición incoherente)
-índice = 5 x ln(diferencia / 5) / ln(1000 / 5), limitado entre 0 y 5
+índice = 5 x ln(diferencia / 5) / ln(100 / 5), limitado entre 0 y 5
 ```
 
-Los límites se cambian en Render con `FAULT_MIN_MA` (5), `FAULT_CRITICAL_MA` (100) y `FAULT_CURRENT_MAX_MA` (1000).
+Los límites se cambian en Render con `FAULT_MIN_MA` (5), `FAULT_CRITICAL_MA` (50) y `FAULT_CURRENT_MAX_MA` (100).
 
-Si el nodo envía una lectura por mensaje (`fault_current_ma`, o `fault_current_a` en amperios), el servidor detecta los cambios de nivel: un salto mayor que 5 mA y que el 50 % del nivel actual se toma como conexión o desconexión del neutro, y la diferencia es nivel alto menos nivel bajo (mediana de 5 lecturas). Hasta el primer cambio el estado es `INDETERMINATE`. Un nivel bajo (hasta 5 mA) sin cambios durante 3 minutos (`SWITCH_MAX_MS`) pasa a `OK`.
+Si el nodo envía una lectura por mensaje (`fault_current_ma`, o `fault_current_a` en amperios), el servidor detecta los cambios de nivel: un salto mayor que 5 mA y que el 50 % del nivel actual se toma como conexión o desconexión del neutro, y la diferencia es nivel alto menos nivel bajo (mediana de 5 lecturas). Hasta el primer cambio, o tras 3 minutos en el nivel bajo (`SWITCH_MAX_MS`), se usa 0 mA como nivel desconectado y el resultado se marca provisional. `GET /api/v1/telemetry-mode` muestra en `last_attempt` el último envío aceptado o rechazado.
 
 Para no depender de esa deducción, el mensaje puede incluir `neutral_connected` (`true` o `false`).
 
@@ -469,10 +469,10 @@ El endpoint del gateway debería convertir cada lectura real a un nodo dentro de
   "lat": -12.105,
   "lng": -77.025,
   "status": "CRITICAL",
-  "fault_current_ma": 450,
-  "connected_ma": 454,
+  "fault_current_ma": 80,
+  "connected_ma": 84,
   "disconnected_ma": 4,
-  "fault_index": 4.25,
+  "fault_index": 4.63,
   "battery_percentage": 87,
   "fault_history": [],
   "life_status": "Crítico",
@@ -609,7 +609,7 @@ Después de comprobar una lectura `OK`, enviar una lectura crítica para verific
   "node_id": "NODE-002",
   "timestamp": "2026-09-10T18:03:00.000Z",
   "measurements": {
-    "current_connected_ma": 454,
+    "current_connected_ma": 84,
     "current_disconnected_ma": 4,
     "battery_percentage": 87
   }

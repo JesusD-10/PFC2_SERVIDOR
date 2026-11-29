@@ -166,8 +166,8 @@ function positiveEnv(name, fallback) {
 const FAULT_MIN_MA = positiveEnv('FAULT_MIN_MA', 5);
 // Tiempo máximo que se conserva una comparación sin nuevos cambios del neutro.
 const SWITCH_MAX_MS = positiveEnv('SWITCH_MAX_MS', 180000);
-const FAULT_CRITICAL_MA = positiveEnv('FAULT_CRITICAL_MA', 100);
-const FAULT_CURRENT_MAX_MA = positiveEnv('FAULT_CURRENT_MAX_MA', 1000);
+const FAULT_CRITICAL_MA = positiveEnv('FAULT_CRITICAL_MA', 50);
+const FAULT_CURRENT_MAX_MA = positiveEnv('FAULT_CURRENT_MAX_MA', 100);
 if (!(FAULT_MIN_MA < FAULT_CRITICAL_MA && FAULT_CRITICAL_MA <= FAULT_CURRENT_MAX_MA)) {
   throw new Error('Los umbrales deben cumplir FAULT_MIN_MA < FAULT_CRITICAL_MA <= FAULT_CURRENT_MAX_MA.');
 }
@@ -185,7 +185,6 @@ function formatTimestamp(date = new Date()) {
 }
 
 // Índice 0-5 en escala logarítmica: 0 hasta FAULT_MIN_MA y 5 en FAULT_CURRENT_MAX_MA.
-// Así se distinguen fallas de 17, 100 o 200 mA dentro del rango de 0 a 1000 mA.
 function faultIndex(deltaMa) {
   if (deltaMa == null) return null;
   if (deltaMa <= FAULT_MIN_MA) return 0;
@@ -220,16 +219,13 @@ const median = (values) => {
 // Lecturas sueltas: cada cambio claro de nivel se interpreta como conexión o desconexión del
 // neutro. Diferencia = nivel alto - nivel bajo, con la mediana de las últimas 5 lecturas de cada uno.
 function evaluateSwitching(previous, ma, now) {
-  const result = (state, connected, disconnected, status) => ({
-    state,
-    evaluation: {
-      method: 'switching',
-      connected_ma: connected,
-      disconnected_ma: disconnected,
-      delta_ma: connected === null ? null : round1(connected - disconnected),
-      status: status || statusFromDelta(round1(connected - disconnected))
-    }
-  });
+  const result = (state, connected, disconnected, provisional = false) => {
+    const delta = round1(connected - disconnected);
+    return {
+      state,
+      evaluation: { method: 'switching', connected_ma: connected, disconnected_ma: disconnected, delta_ma: delta, status: statusFromDelta(delta), provisional }
+    };
+  };
   let state = previous;
   if (!state || now - state.last > SWITCH_MAX_MS) {
     state = { reference: null, values: [ma], since: now, last: now };
@@ -243,10 +239,10 @@ function evaluateSwitching(previous, ma, now) {
 
   const level = median(state.values);
   const longPhase = now - state.since >= SWITCH_MAX_MS;
-  // Sin comparación vigente: un nivel bajo sostenido es normal; uno alto no permite concluir.
+  // Sin un cambio del neutro con el cual comparar, se toma 0 mA como nivel desconectado
+  // (diferencia provisional), para no ocultar lecturas ni una falla ya presente.
   if (state.reference === null || (longPhase && level < state.reference)) {
-    if (!longPhase || level > FAULT_MIN_MA) return result(state, null, null, 'INDETERMINATE');
-    return result({ ...state, reference: null }, level, level);
+    return result({ ...state, reference: null }, round1(level), 0, true);
   }
   return result(state, Math.max(level, state.reference), Math.min(level, state.reference));
 }
@@ -272,6 +268,7 @@ function addHistory(history, timestamp, evaluation) {
     connected_ma: evaluation.connected_ma,
     disconnected_ma: evaluation.disconnected_ma,
     sample_ma: evaluation.sample_ma ?? null,
+    provisional: Boolean(evaluation.provisional),
     status: evaluation.status
   }].slice(-HISTORY_LIMIT);
 }
@@ -328,6 +325,7 @@ function buildGatewayTelemetry() {
       disconnected_ma: reading?.evaluation.disconnected_ma ?? null,
       method: reading?.evaluation.method ?? null,
       sample_ma: reading?.evaluation.sample_ma ?? null,
+      provisional: Boolean(reading?.evaluation.provisional),
       battery_percentage: measurements.battery_percentage ?? null,
       fault_history: gatewayHistory.get(id) || [],
       life_status: status === 'CRITICAL' ? 'Crítico' : status === 'WARNING' ? 'Degradado' : status === 'OK' ? 'Operativo' : status === 'INDETERMINATE' ? 'Indeterminado' : 'Sin datos',
@@ -541,7 +539,7 @@ app.post('/api/v1/network/configurations/:id/load', (req, res) => {
 });
 
 app.get('/api/v1/telemetry-mode', (_req, res) => {
-  res.json({ source: telemetrySource, gateway_readings: latestGatewayReadings.size });
+  res.json({ source: telemetrySource, gateway_readings: latestGatewayReadings.size, last_attempt: lastGatewayAttempt });
 });
 
 app.post('/api/v1/telemetry-mode', (req, res) => {
@@ -657,6 +655,17 @@ function processGatewayReading(payload) {
 
   return reading;
 }
+
+// Último intento recibido, aceptado o rechazado, para diagnosticar el enlace.
+let lastGatewayAttempt = null;
+app.use(['/api/v1/gateway/telemetry', '/api/v1/lorawan/telemetry'], (req, res, next) => {
+  const json = res.json.bind(res);
+  res.json = (body) => {
+    lastGatewayAttempt = { at: formatTimestamp(), route: req.originalUrl, http_status: res.statusCode, error: body?.error || null };
+    return json(body);
+  };
+  next();
+});
 
 app.post('/api/v1/gateway/telemetry', (req, res) => {
   try {
