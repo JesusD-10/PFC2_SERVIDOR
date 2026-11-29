@@ -462,32 +462,34 @@ const LimaBounds = L.latLngBounds([
   [-12.5, -76.7]
 ]);
 
-const defaultFailureCurve = [
-  { distance_km: 0.1, index: 1.8 },
-  { distance_km: 0.4, index: 2.4 },
-  { distance_km: 0.7, index: 2.8 },
-  { distance_km: 1.2, index: 3.5 },
-  { distance_km: 1.8, index: 4.5 },
-  { distance_km: 2.0, index: 5.0 }
-];
+function indexColor(value) {
+  if (value >= 4.5) return '#ef4444';
+  if (value >= 3) return '#f59e0b';
+  if (value >= 1.5) return '#38bdf8';
+  return '#22c55e';
+}
+
+function formatCurrent(value) {
+  if (value == null) return '—';
+  return value > 0 && value < 1 ? `${Number((value * 1000).toFixed(1))} mA` : `${Number(value.toFixed(3))} A`;
+}
+
+function formatBattery(value) {
+  return value == null ? '—' : `${value}%`;
+}
 
 const ctx = document.getElementById('opsChart').getContext('2d');
 const opsChart = new Chart(ctx, {
   type: 'line',
   data: {
-    labels: defaultFailureCurve.map((point) => formatDistanceLabel(point.distance_km)),
+    labels: [],
     datasets: [
       {
         label: 'Índice de falla',
-        data: defaultFailureCurve.map((point) => point.index),
+        data: [],
         borderColor: '#ef4444',
         backgroundColor: 'rgba(239, 68, 68, 0.18)',
-        pointBackgroundColor: defaultFailureCurve.map((point) => {
-          if (point.index >= 4.5) return '#ef4444';
-          if (point.index >= 3) return '#f59e0b';
-          if (point.index >= 1.5) return '#38bdf8';
-          return '#22c55e';
-        }),
+        pointBackgroundColor: [],
         pointBorderColor: '#f8fafc',
         pointRadius: 6,
         pointHoverRadius: 8,
@@ -502,6 +504,11 @@ const opsChart = new Chart(ctx, {
     maintainAspectRatio: false,
     animation: false,
     plugins: {
+      tooltip: {
+        callbacks: {
+          label: (item) => `Índice ${item.parsed.y} · Corriente de falla: ${formatCurrent(item.dataset.currents?.[item.dataIndex])}`
+        }
+      },
       legend: {
         labels: {
           color: '#0f172a'
@@ -512,7 +519,7 @@ const opsChart = new Chart(ctx, {
       x: {
         title: {
           display: true,
-          text: 'Distancia desde el nodo',
+          text: 'Hora de la lectura (Lima)',
           color: '#475569'
         },
         ticks: { color: '#475569' },
@@ -800,70 +807,17 @@ function updateRiskVisual(level) {
   }
 }
 
-function getFailureIndex(node) {
-  if (!node) return 0;
-
-  const load = Number(node.load_percentage || 0);
-  const statusWeight = {
-    OK: 0,
-    WARNING: 3,
-    CRITICAL: 5
-  };
-
-  const base = statusWeight[node.status] ?? 1;
-  const loadComponent = Math.max(0, Math.min(2, (load - 50) / 25));
-  const distanceComponent = Number(node.distance_km || 0) > 0 ? Math.min(2, Number(node.distance_km || 0) / 3) : 0;
-
-  return Number(Math.min(5, base + loadComponent + distanceComponent).toFixed(1));
-}
-
-function getFailureCurve(node) {
-  if (Array.isArray(node?.fault_curve) && node.fault_curve.length) {
-    return node.fault_curve.map((point) => ({
-      distance_km: Number(point.distance_km || 0),
-      index: Number(point.index || 0)
-    }));
-  }
-
-  if (!node) {
-    return defaultFailureCurve.map((point) => ({ ...point, index: 0 }));
-  }
-
-  // Sin falla activa: linea plana y baja, sin picos de "puncion critica".
-  const flatIndex = Math.min(1.4, getFailureIndex(node));
-
-  return defaultFailureCurve.map((point) => ({
-    distance_km: isTestNetwork() ? point.distance_km * 0.003 / 2 : point.distance_km,
-    index: Number(flatIndex.toFixed(1))
-  }));
-}
-
-function formatDistanceLabel(distanceKm) {
-  const distanceMeters = Number(distanceKm || 0) * 1000;
-  if (distanceMeters >= 1000) {
-    return `${(distanceMeters / 1000).toFixed(1)} km`;
-  }
-  return `${isTestNetwork() ? Number(distanceMeters.toFixed(2)) : Math.round(distanceMeters)} m`;
-}
-
 function updateChart(data) {
-  const districtName = districtSelect.value;
-  const nodes = getDistrictNodes(data, districtName);
-  const selectedNode = nodes.find((node) => node.id === selectedNodeId) || nodes[0] || { status: 'CRITICAL' };
-  const curve = getFailureCurve(selectedNode || data.geo_nodes?.[0] || { status: 'CRITICAL' });
+  const nodes = getDistrictNodes(data, districtSelect.value);
+  const selectedNode = nodes.find((node) => node.id === selectedNodeId) || nodes[0];
+  const history = selectedNode?.fault_history || [];
+  const dataset = opsChart.data.datasets[0];
 
-  opsChart.data.labels = curve.map((point) => formatDistanceLabel(point.distance_km));
-  opsChart.data.datasets[0].data = curve.map((point) => Number(point.index || 0));
-  opsChart.data.datasets[0].pointBackgroundColor = curve.map((point) => {
-    const value = Number(point.index || 0);
-    if (value >= 4.5) return '#ef4444';
-    if (value >= 3) return '#f59e0b';
-    if (value >= 1.5) return '#38bdf8';
-    return '#22c55e';
-  });
-
-  opsChart.data.datasets[0].label = selectedNode ? `Índice de falla · ${selectedNode.name}` : 'Índice de falla';
-  opsChart.options.plugins.legend.labels.color = '#0f172a';
+  opsChart.data.labels = history.map((point) => new Date(point.timestamp).toLocaleTimeString('es-PE', { timeZone: 'America/Lima', hour12: false }));
+  dataset.data = history.map((point) => point.fault_index);
+  dataset.currents = history.map((point) => point.fault_current_a);
+  dataset.pointBackgroundColor = history.map((point) => indexColor(point.fault_index));
+  dataset.label = selectedNode ? `Índice de falla · ${selectedNode.name}` : 'Índice de falla';
   opsChart.update('none');
 }
 
@@ -925,11 +879,9 @@ function renderMap(data) {
       <b>${node.name}</b><br>
       Distrito: ${node.district}<br>
       Estado: ${node.status}<br>
-      Carga: ${node.load_percentage}%<br>
-      Temperatura: ${node.temperature_c || 0}°C<br>
-      Humedad: ${node.humidity_pct || 0}%<br>
-      ${isTestNetwork() ? (node.id === networkConfig.substation.nodeId ? 'Central de prueba' : 'A 3 m de la central') : 'Rango: 2.0 km aprox.'}<br>
-      Distancia estimada a la falla: ${formatDistanceLabel(node.distance_km)}
+      Corriente de falla: ${formatCurrent(node.fault_current_a)}<br>
+      Batería: ${formatBattery(node.battery_percentage)}<br>
+      ${isTestNetwork() ? (node.id === networkConfig.substation.nodeId ? 'Central de prueba' : 'A 3 m de la central') : 'Rango: 2.0 km aprox.'}
     `);
 
     return safeZone;
@@ -961,6 +913,9 @@ function getFilteredNodes(data, districtName) {
 
 function getNodeHealthMeta(node) {
   const status = String(node?.status || 'OK').toUpperCase();
+  if (status === 'NO_DATA') {
+    return { label: 'Sin lectura', className: 'no-data', detail: 'Aún no se reciben lecturas de este nodo' };
+  }
   if (status === 'CRITICAL') {
     return { label: 'Crítico', className: 'critical', detail: 'Riesgo máximo de interrupción' };
   }
@@ -984,7 +939,6 @@ function renderNodeHealthSummary(data) {
   }
 
   const health = getNodeHealthMeta(node);
-  const lifeScore = Math.min(5, Math.max(0, getFailureIndex(node)));
 
   nodeLifeStatusEl.innerHTML = `
     <div class="health-summary ${health.className}">
@@ -994,9 +948,8 @@ function renderNodeHealthSummary(data) {
       </div>
       <p>${health.detail}</p>
       <div class="health-metrics">
-        <span>Temperatura: ${node.temperature_c || 0}°C</span>
-        <span>Humedad: ${node.humidity_pct || 0}%</span>
-        <span>Carga: ${node.load_percentage}%</span>
+        <span>Corriente de falla: ${formatCurrent(node.fault_current_a)}</span>
+        <span>Batería: ${formatBattery(node.battery_percentage)}</span>
       </div>
     </div>
   `;
@@ -1017,9 +970,8 @@ function renderNodeList(data) {
               <span class="chip ${health.className}">${health.label}</span>
             </div>
             <div class="node-meta">
-              <span>Carga: ${node.load_percentage}%</span>
-              <span>Temp.: ${node.temperature_c || 0}°C</span>
-              <span>Humedad: ${node.humidity_pct || 0}%</span>
+              <span>Corriente de falla: ${formatCurrent(node.fault_current_a)}</span>
+              <span>Batería: ${formatBattery(node.battery_percentage)}</span>
             </div>
           </article>
         `;

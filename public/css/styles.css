@@ -1069,3 +1069,8 @@ input {
     font-size: 1.8rem;
   }
 }
+
+.chip.no-data {
+  background: rgba(100, 116, 139, 0.12);
+  color: #475569;
+}

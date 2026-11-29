@@ -8,12 +8,8 @@ Actualmente el servidor utiliza una simulación interna para generar datos de te
 
 El gateway puede enviar al servidor:
 
-- Voltaje.
-- Corriente.
-- Potencia.
-- Consumo.
-- Temperatura.
-- Humedad.
+- Corriente de falla.
+- Batería del nodo.
 - Estado del nodo.
 - Alarmas o fallas.
 - Fecha y hora de la lectura.
@@ -179,14 +175,8 @@ Para la primera prueba, el gateway y el nodo deben estar dentro de `payload`:
   "payload": {
     "gateway_id": "GATEWAY-001",
     "node_id": "NODE-002",
-    "voltage_v": 220.4,
-    "current_a": 18.6,
-    "power_kw": 4.1,
-    "energy_kwh": 125.8,
-    "temperature_c": 36.5,
-    "humidity_pct": 57.2,
-    "load_percentage": 48,
-    "response_time_ms": 220,
+    "fault_current_a": 0,
+    "battery_percentage": 87,
     "status": "OK",
     "alarm": null
   },
@@ -197,9 +187,9 @@ Para la primera prueba, el gateway y el nodo deben estar dentro de `payload`:
         "rxInfo": {
           "rssi": -70,
           "loRaSNR": 7.5,
-          "frequency": 915000000,
+          "frequency": 917800000,
           "dataRate": {
-            "spreadFactor": 7
+            "spreadFactor": 9
           }
         }
       }
@@ -225,14 +215,8 @@ $body = @{
   payload = @{
     gateway_id = "GATEWAY-001"
     node_id = "NODE-002"
-    voltage_v = 220.4
-    current_a = 18.6
-    power_kw = 4.1
-    energy_kwh = 125.8
-    temperature_c = 36.5
-    humidity_pct = 57.2
-    load_percentage = 48
-    response_time_ms = 220
+    fault_current_a = 0
+    battery_percentage = 87
     status = "OK"
     alarm = $null
   }
@@ -243,8 +227,8 @@ $body = @{
         rxInfo = @{
           rssi = -70
           loRaSNR = 7.5
-          frequency = 915000000
-          dataRate = @{ spreadFactor = 7 }
+          frequency = 917800000
+          dataRate = @{ spreadFactor = 9 }
         }
       }
     )
@@ -269,6 +253,46 @@ https://dashboard-operativo-integral.onrender.com/api/v1/location
 ```
 
 La primera es el Dashboard, la segunda es el modo técnico web y la tercera es para la ubicación GPS del teléfono del técnico.
+
+## Trama del RAK y convertidor TEKTELIC
+
+El RAK envía 5 bytes por el FPort 2, con el byte alto primero:
+
+| Byte | Campo |
+|---|---|
+| 0 | Nodo (`2` = `NODE-002`) |
+| 1 | Estado: 0 OK, 1 WARNING, 2 CRITICAL |
+| 2-3 | Corriente de falla en mA |
+| 4 | Batería en % |
+
+Ejemplos: OK `0200000057`, crítica 450 mA `020201C257`.
+
+Convertidor **Custom v2** (sin envolverlo en una función, como los oficiales de TEKTELIC):
+
+```javascript
+var b = input.bytes;
+if (input.fPort !== 2 || b.length !== 5) {
+  return { data: {}, warnings: [], errors: ['Trama invalida'] };
+}
+var u8 = function (i) { return b[i] & 0xff; };
+var estados = ['OK', 'WARNING', 'CRITICAL'];
+if (u8(1) > 2 || u8(4) > 100) {
+  return { data: {}, warnings: [], errors: ['Valor fuera de rango'] };
+}
+return {
+  data: {
+    gateway_id: 'GATEWAY-001',
+    node_id: 'NODE-' + ('000' + u8(0)).slice(-3),
+    status: estados[u8(1)],
+    fault_current_a: ((u8(2) << 8) | u8(3)) / 1000,
+    battery_percentage: u8(4)
+  },
+  warnings: [],
+  errors: []
+};
+```
+
+El servidor acepta los campos directamente en `payload` o dentro de `payload.data`.
 
 ## Dos formas de integración
 
@@ -336,14 +360,8 @@ El gateway debería enviar un JSON como este:
   "node_id": "NODE-002",
   "timestamp": "2026-09-09T18:00:00.000Z",
   "measurements": {
-    "voltage_v": 220.4,
-    "current_a": 18.6,
-    "power_kw": 4.1,
-    "energy_kwh": 125.8,
-    "temperature_c": 36.5,
-    "humidity_pct": 57.2,
-    "load_percentage": 48,
-    "response_time_ms": 220
+    "fault_current_a": 0,
+    "battery_percentage": 87
   },
   "status": "OK",
   "alarm": null
@@ -358,17 +376,13 @@ Cuando exista una falla:
   "node_id": "NODE-002",
   "timestamp": "2026-09-09T18:03:00.000Z",
   "measurements": {
-    "voltage_v": 178.2,
-    "current_a": 42.8,
-    "power_kw": 7.6,
-    "energy_kwh": 128.1,
-    "temperature_c": 81.4,
-    "humidity_pct": 68.9
+    "fault_current_a": 0.45,
+    "battery_percentage": 87
   },
   "status": "CRITICAL",
   "alarm": {
-    "code": "OVERLOAD",
-    "message": "Sobrecarga detectada",
+    "code": "FAULT_CURRENT",
+    "message": "Corriente de falla detectada",
     "severity": "CRITICAL"
   }
 }
@@ -395,12 +409,10 @@ CRITICAL
 
 El gateway debe utilizar siempre la misma unidad:
 
-- Voltaje: voltios (`V`).
-- Corriente: amperios (`A`).
-- Potencia: kilovatios (`kW`).
-- Energía: kilovatios-hora (`kWh`).
-- Temperatura: grados Celsius (`°C`).
-- Humedad: porcentaje (`%`).
+- `fault_current_a`: corriente de falla en amperios (`A`). `0` cuando no hay falla.
+- `battery_percentage`: batería del nodo, de 0 a 100 (`%`).
+
+Ambos deben ser números JSON. Si faltan o son `null`, el dashboard muestra `—`. Un valor negativo, un texto o una batería mayor que 100 se rechazan con HTTP `400`. El índice es `min(5, fault_current_a / FAULT_CURRENT_MAX_A × 5)`; el máximo por defecto es 0.5 A y se cambia con esa variable de entorno en Render. Si no se envía `status`, se deduce: índice ≥ 4.5 `CRITICAL`, ≥ 3 `WARNING`, menor `OK`.
 
 ## Endpoint de telemetría del gateway
 
@@ -437,8 +449,6 @@ El Dashboard actual consume un objeto general de telemetría con esta estructura
   "timestamp": "2026-09-09T18:00:00.000Z",
   "system_status": "NORMAL",
   "metrics": {
-    "total_operations": 1500,
-    "efficiency_percentage": 94.2,
     "active_alerts_count": 0,
     "risk_level": "BAJO"
   },
@@ -459,12 +469,10 @@ El endpoint del gateway debería convertir cada lectura real a un nodo dentro de
   "lat": -12.105,
   "lng": -77.025,
   "status": "CRITICAL",
-  "load_percentage": 92,
-  "response_time_ms": 420,
-  "temperature_c": 81.4,
-  "humidity_pct": 68.9,
-  "distance_km": 0,
-  "fault_curve": [],
+  "fault_current_a": 0.45,
+  "fault_index": 4.5,
+  "battery_percentage": 87,
+  "fault_history": [],
   "life_status": "Crítico",
   "exact_location": "Av. Angamos"
 }
@@ -485,11 +493,8 @@ El gateway aporta los datos variables:
 
 ```text
 status
-load_percentage
-response_time_ms
-temperature_c
-humidity_pct
-fault_curve
+fault_current_a
+battery_percentage
 ```
 
 No se deben reemplazar las coordenadas configuradas por datos del gateway si el gateway no mide GPS del nodo. Las coordenadas del nodo son fijas y las coordenadas del técnico son variables.
@@ -586,14 +591,8 @@ $body = @{
   node_id = "NODE-002"
   timestamp = "2026-09-10T18:00:00.000Z"
   measurements = @{
-    voltage_v = 220.4
-    current_a = 18.6
-    power_kw = 4.1
-    energy_kwh = 125.8
-    temperature_c = 36.5
-    humidity_pct = 57.2
-    load_percentage = 48
-    response_time_ms = 220
+    fault_current_a = 0
+    battery_percentage = 87
   }
   status = "OK"
   alarm = $null
@@ -617,14 +616,8 @@ Respuesta esperada:
     "node_id": "NODE-002",
     "status": "OK",
     "measurements": {
-      "voltage_v": 220.4,
-      "current_a": 18.6,
-      "power_kw": 4.1,
-      "energy_kwh": 125.8,
-      "temperature_c": 36.5,
-      "humidity_pct": 57.2,
-      "load_percentage": 48,
-      "response_time_ms": 220
+      "fault_current_a": 0,
+      "battery_percentage": 87
     }
   }
 }
@@ -643,19 +636,12 @@ Después de comprobar una lectura `OK`, enviar una lectura crítica para verific
   "timestamp": "2026-09-10T18:03:00.000Z",
   "status": "CRITICAL",
   "measurements": {
-    "voltage_v": 178.2,
-    "current_a": 42.8,
-    "power_kw": 7.6,
-    "energy_kwh": 128.1,
-    "temperature_c": 81.4,
-    "humidity_pct": 68.9,
-    "load_percentage": 94,
-    "response_time_ms": 1200
+    "fault_current_a": 0.45,
+    "battery_percentage": 87
   },
-  "distance_km": 0.5,
   "alarm": {
-    "code": "OVERLOAD",
-    "message": "Sobrecarga detectada",
+    "code": "FAULT_CURRENT",
+    "message": "Corriente de falla detectada",
     "severity": "CRITICAL"
   }
 }
@@ -689,14 +675,8 @@ curl -X POST \
     "node_id": "NODE-002",
     "timestamp": "2026-09-10T18:00:00.000Z",
     "measurements": {
-      "voltage_v": 220.4,
-      "current_a": 18.6,
-      "power_kw": 4.1,
-      "energy_kwh": 125.8,
-      "temperature_c": 36.5,
-      "humidity_pct": 57.2,
-      "load_percentage": 48,
-      "response_time_ms": 220
+      "fault_current_a": 0,
+      "battery_percentage": 87
     },
     "status": "OK",
     "alarm": null
