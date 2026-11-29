@@ -253,25 +253,26 @@ La primera es el Dashboard, la segunda es el modo técnico web y la tercera es p
 
 ## Trama del RAK y convertidor TEKTELIC
 
-El RAK envía 6 bytes por el FPort 2, con el byte alto primero. No envía estado:
+Trama propuesta de 8 bytes por el FPort 2, con el byte alto primero. **Debe confirmarse con la trama real del nodo.** No envía estado:
 
-| Byte | Campo |
-|---|---|
-| 0 | Nodo (`2` = `NODE-002`) |
-| 1-2 | Corriente con neutro conectado, en mA |
-| 3-4 | Corriente con neutro desconectado, en mA |
-| 5 | Batería en % |
+| Byte | Campo | Factor |
+|---|---|---|
+| 0 | Nodo (`2` = `NODE-002`) | - |
+| 1-2 | Voltaje L1-tierra | x100 |
+| 3-4 | Voltaje L2-tierra | x100 |
+| 5-6 | Corriente de falla (alta menos baja), mA | x10 |
+| 7 | Batería, % | - |
 
-Ejemplos: 4 y 3 mA (sin falla) `020004000346`; 33 y 4 mA (diferencia 29) `020021000446`.
+Ejemplo, 10,20 V, 13,80 V, 24,2 mA y 70 %: `0203FC056400F246`.
 
-Convertidor **Custom v2** (sin envolverlo en una función, como los oficiales de TEKTELIC). También acepta la trama anterior de 5 bytes:
+Convertidor **Custom v2** (sin envolverlo en una función, como los oficiales de TEKTELIC). También acepta la trama anterior de 5 bytes, que no trae voltajes:
 
 ```javascript
 var b = input.bytes;
 var error = function (texto) { return { data: {}, warnings: [], errors: [texto] }; };
 var u8 = function (i) { return b[i] & 0xff; };
 var u16 = function (i) { return (u8(i) << 8) | u8(i + 1); };
-if (input.fPort !== 2 || (b.length !== 6 && b.length !== 5)) return error('Trama invalida');
+if (input.fPort !== 2 || (b.length !== 8 && b.length !== 5)) return error('Trama invalida');
 var bateria = u8(b.length - 1);
 if (bateria > 100) return error('Bateria fuera de rango');
 var datos = {
@@ -279,9 +280,10 @@ var datos = {
   node_id: 'NODE-' + ('000' + u8(0)).slice(-3),
   battery_percentage: bateria
 };
-if (b.length === 6) {
-  datos.current_connected_ma = u16(1);
-  datos.current_disconnected_ma = u16(3);
+if (b.length === 8) {
+  datos.voltage_l1_v = u16(1) / 100;
+  datos.voltage_l2_v = u16(3) / 100;
+  datos.fault_current_ma = u16(5) / 10;
 } else {
   datos.fault_current_ma = u16(2);
 }
@@ -389,8 +391,8 @@ Cuando exista una falla:
 
 El gateway debe utilizar siempre la misma unidad:
 
-- `current_connected_ma`: corriente con el neutro conectado, en mA.
-- `current_disconnected_ma`: corriente con el neutro desconectado, en mA.
+- `current_connected_ma`: corriente alta, con la línea a tierra, en mA (opcional).
+- `current_disconnected_ma`: corriente baja, sin aterrar, en mA (opcional).
 - `battery_percentage`: batería del nodo, de 0 a 100 (`%`).
 
 Las dos corrientes se envían siempre juntas. Todos son números JSON; un texto, un negativo o una batería mayor que 100 se rechazan con HTTP `400`.
@@ -410,9 +412,22 @@ diferencia < -5 mA      -> INDETERMINATE (medición incoherente)
 
 Los límites se cambian en Render con `FAULT_MIN_MA` (5), `FAULT_CRITICAL_MA` (50) y `FAULT_CURRENT_MAX_MA` (100).
 
-Si el nodo envía una lectura por mensaje (`fault_current_ma`, o `fault_current_a` en amperios), el servidor detecta los cambios de nivel: un salto mayor que 5 mA y que el 50 % del nivel actual se toma como conexión o desconexión del neutro, y la diferencia es nivel alto menos nivel bajo (mediana de 5 lecturas). Hasta el primer cambio, o tras 3 minutos en el nivel bajo (`SWITCH_MAX_MS`), se usa 0 mA como nivel desconectado y el resultado se marca provisional. `GET /api/v1/telemetry-mode` muestra en `last_attempt` el último envío aceptado o rechazado.
+Formato principal: el nodo resta la corriente baja a la alta y envía el resultado en `fault_current_ma` (o `fault_current_a`, en amperios), junto con `voltage_l1_v` y `voltage_l2_v`. El servidor usa ese valor sin volver a restar:
 
-Para no depender de esa deducción, el mensaje puede incluir `neutral_connected` (`true` o `false`).
+```json
+{
+  "payload": {
+    "gateway_id": "GATEWAY-001",
+    "node_id": "NODE-002",
+    "voltage_l1_v": 10.2,
+    "voltage_l2_v": 13.8,
+    "fault_current_ma": 24.2,
+    "battery_percentage": 70
+  }
+}
+```
+
+Los voltajes son opcionales y no intervienen en el estado. Los umbrales son de prueba y están pendientes de calibrar. `GET /api/v1/telemetry-mode` muestra en `last_attempt` el último envío aceptado o rechazado.
 
 ## Endpoint de telemetría del gateway
 
@@ -546,7 +561,7 @@ En modo `gateway`, el servidor no genera fallas simuladas. El Dashboard espera l
 
 ## Frecuencia de envío
 
-Como el neutro se conmuta 1 s conectado y 1 s desconectado, el nodo mide al menos dos ciclos completos y envía ambas corrientes en un mismo mensaje cada 5 a 10 segundos. El dashboard se actualiza por Socket.IO en cuanto llega cada mensaje. Si pasan 60 segundos sin lecturas, el nodo se muestra "sin señal".
+El nodo central alterna la línea a tierra y envía la diferencia ya calculada. Se sugiere un mensaje cada 5 a 10 segundos. El dashboard se actualiza por Socket.IO en cuanto llega cada mensaje. Si pasan 60 segundos sin lecturas, el nodo se muestra "sin señal".
 
 ## Autenticación para esta primera prueba
 

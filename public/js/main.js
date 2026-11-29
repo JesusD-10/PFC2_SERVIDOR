@@ -491,14 +491,14 @@ function setOptions(select, html) {
 }
 
 function formatCurrent(value) {
-  return value == null ? '—' : `${Number(value.toFixed(1))} mA`;
+  return value == null ? '—' : `${Number(value.toFixed(2))} mA`;
 }
 
-// La diferencia conectado/desconectado es corriente de falla solo si supera el mínimo (5 mA).
+// La diferencia (línea a tierra menos línea sin aterrar) es corriente de falla solo si supera el mínimo (5 mA).
 function formatFault(node) {
   const value = node?.fault_current_ma;
-  if (value == null) return node?.status === 'INDETERMINATE' ? 'Esperando cambio del neutro' : '—';
-  return `${value > faultLimits.min_ma ? formatCurrent(value) : `Sin falla (${formatCurrent(value)})`}${node.provisional ? ' · provisional' : ''}`;
+  if (value == null) return node?.status === 'INDETERMINATE' ? 'Medición incoherente' : '—';
+  return value > faultLimits.min_ma ? formatCurrent(value) : `Sin falla (${formatCurrent(value)})`;
 }
 
 function faultDisplay(node) {
@@ -511,6 +511,10 @@ function faultDisplay(node) {
         <div class="fault-bar"><i style="width:${width.toFixed(1)}%"></i></div>
         <small>0 mA<b>${faultLimits.max_ma} mA</b></small>
       </div>`;
+}
+
+function formatVoltage(value) {
+  return value == null ? '—' : `${Number(value.toFixed(2))} V`;
 }
 
 function formatBattery(value) {
@@ -558,7 +562,7 @@ const opsChart = new Chart(ctx, {
         borderWidth: 3,
         fill: false,
         tension: 0,
-        spanGaps: true
+        spanGaps: false
       }
     ]
   },
@@ -572,9 +576,8 @@ const opsChart = new Chart(ctx, {
           label: (item) => {
             const point = item.dataset.points?.[item.dataIndex] || {};
             return [
-              `${item.dataset.label}: ${formatCurrent(point.fault_current_ma)}${point.provisional ? ' (provisional)' : ''}`,
-              `Última lectura: ${formatCurrent(point.sample_ma)}`,
-              `Conectado: ${formatCurrent(point.connected_ma)} · Desconectado: ${formatCurrent(point.disconnected_ma)}`
+              `${item.dataset.label}: ${formatCurrent(point.fault_current_ma)}`,
+              `V L1–tierra: ${formatVoltage(point.voltage_l1_v)} · V L2–tierra: ${formatVoltage(point.voltage_l2_v)}`
             ];
           }
         }
@@ -609,7 +612,7 @@ const opsChart = new Chart(ctx, {
         },
         title: {
           display: true,
-          text: 'Diferencia conectado − desconectado (mA)',
+          text: 'Corriente de falla (mA)',
           color: '#475569'
         },
         grid: { color: 'rgba(148, 163, 184, 0.25)' }
@@ -961,7 +964,7 @@ function renderMap(data) {
       Distrito: ${node.district}<br>
       Estado: ${node.status}<br>
       Corriente de falla: ${formatFault(node)}<br>
-      ${node.method ? `Conectado: ${formatCurrent(node.connected_ma)} · Desconectado: ${formatCurrent(node.disconnected_ma)}<br>` : ''}
+      V L1–tierra: ${formatVoltage(node.voltage_l1_v)} · V L2–tierra: ${formatVoltage(node.voltage_l2_v)}<br>
       Batería: ${formatBattery(node.battery_percentage)}<br>
       ${isTestNetwork() ? (node.id === networkConfig.substation.nodeId ? 'Central de prueba' : 'A 3 m de la central') : 'Rango: 2.0 km aprox.'}
     `);
@@ -1001,7 +1004,7 @@ function getNodeHealthMeta(node) {
     return { label: 'Sin lectura', className: 'no-data', detail: 'Aún no se reciben lecturas de este nodo' };
   }
   if (status === 'INDETERMINATE') {
-    return { label: 'Indeterminado', className: 'no-data', detail: 'Esperando un cambio del neutro para comparar las corrientes' };
+    return { label: 'Indeterminado', className: 'no-data', detail: 'La corriente con línea a tierra es menor que la otra; revise la medición' };
   }
   if (status === 'CRITICAL') {
     return { label: 'Crítico', className: 'critical', detail: 'Riesgo máximo de interrupción' };
@@ -1036,7 +1039,8 @@ function renderNodeHealthSummary(data) {
       <p>${health.detail}</p>
       ${faultDisplay(node)}
       <div class="health-metrics">
-        ${node.method ? `<span>Última lectura: ${formatCurrent(node.sample_ma)}</span><span>Conectado: ${formatCurrent(node.connected_ma)}</span><span>Desconectado: ${node.provisional ? 'sin dato (se usa 0 mA)' : formatCurrent(node.disconnected_ma)}</span>` : ''}
+        <span>V L1–tierra: ${formatVoltage(node.voltage_l1_v)}</span>
+        <span>V L2–tierra: ${formatVoltage(node.voltage_l2_v)}</span>
         <span>Batería: ${formatBattery(node.battery_percentage)}</span>
         <span data-age="${node.id}">${formatAge(node)}</span>
       </div>
@@ -1060,7 +1064,8 @@ function renderNodeList(data) {
             </div>
             ${faultDisplay(node)}
             <div class="node-meta">
-        ${node.method ? `<span>Última lectura: ${formatCurrent(node.sample_ma)}</span><span>Conectado: ${formatCurrent(node.connected_ma)}</span><span>Desconectado: ${node.provisional ? 'sin dato (se usa 0 mA)' : formatCurrent(node.disconnected_ma)}</span>` : ''}
+        <span>V L1–tierra: ${formatVoltage(node.voltage_l1_v)}</span>
+        <span>V L2–tierra: ${formatVoltage(node.voltage_l2_v)}</span>
               <span>Batería: ${formatBattery(node.battery_percentage)}</span>
         <span data-age="${node.id}">${formatAge(node)}</span>
             </div>
