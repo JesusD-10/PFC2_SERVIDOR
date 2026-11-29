@@ -75,6 +75,7 @@ if (fs.existsSync(NETWORK_STORE_PATH)) {
 let networkConfig = networkStore.networkConfig;
 const latestGatewayReadings = new Map();
 const gatewayHistory = new Map();
+const switchStates = new Map();
 
 function persistNetworkStore(nextStore) {
   fs.mkdirSync(path.dirname(NETWORK_STORE_PATH), { recursive: true });
@@ -138,6 +139,7 @@ function activateNetwork(config) {
   latestTelemetry = null;
   latestGatewayReadings.clear();
   gatewayHistory.clear();
+  switchStates.clear();
   alertHistory.length = 0;
   latestTechnicianLocation = null;
   technicianLocations.length = 0;
@@ -162,6 +164,8 @@ function positiveEnv(name, fallback) {
 
 // Umbrales de la diferencia de corriente (mA) entre neutro conectado y desconectado.
 const FAULT_MIN_MA = positiveEnv('FAULT_MIN_MA', 5);
+// Tiempo máximo que se conserva una comparación sin nuevos cambios del neutro.
+const SWITCH_MAX_MS = positiveEnv('SWITCH_MAX_MS', 180000);
 const FAULT_CRITICAL_MA = positiveEnv('FAULT_CRITICAL_MA', 100);
 const FAULT_CURRENT_MAX_MA = positiveEnv('FAULT_CURRENT_MAX_MA', 1000);
 if (!(FAULT_MIN_MA < FAULT_CRITICAL_MA && FAULT_CRITICAL_MA <= FAULT_CURRENT_MAX_MA)) {
@@ -207,10 +211,57 @@ function evaluatePair(connectedMa, disconnectedMa) {
   return { ...base, delta_ma: bounded, status: statusFromDelta(bounded) };
 }
 
-// El nodo ya envía la diferencia entre neutro conectado y desconectado.
-function evaluateDifference(deltaMa) {
-  const delta = round1(deltaMa);
-  return { method: 'difference', connected_ma: null, disconnected_ma: null, delta_ma: delta, status: statusFromDelta(delta) };
+const median = (values) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+};
+
+// Lecturas sueltas: cada cambio claro de nivel se interpreta como conexión o desconexión del
+// neutro. Diferencia = nivel alto - nivel bajo, con la mediana de las últimas 5 lecturas de cada uno.
+function evaluateSwitching(previous, ma, now) {
+  const result = (state, connected, disconnected, status) => ({
+    state,
+    evaluation: {
+      method: 'switching',
+      connected_ma: connected,
+      disconnected_ma: disconnected,
+      delta_ma: connected === null ? null : round1(connected - disconnected),
+      status: status || statusFromDelta(round1(connected - disconnected))
+    }
+  });
+  let state = previous;
+  if (!state || now - state.last > SWITCH_MAX_MS) {
+    state = { reference: null, values: [ma], since: now, last: now };
+  } else {
+    const level = median(state.values);
+    const changed = Math.abs(ma - level) > Math.max(FAULT_MIN_MA, level * 0.5);
+    state = changed
+      ? { reference: level, values: [ma], since: now, last: now }
+      : { ...state, values: [...state.values, ma].slice(-5), last: now };
+  }
+
+  const level = median(state.values);
+  const longPhase = now - state.since >= SWITCH_MAX_MS;
+  // Sin comparación vigente: un nivel bajo sostenido es normal; uno alto no permite concluir.
+  if (state.reference === null || (longPhase && level < state.reference)) {
+    if (!longPhase || level > FAULT_MIN_MA) return result(state, null, null, 'INDETERMINATE');
+    return result({ ...state, reference: null }, level, level);
+  }
+  return result(state, Math.max(level, state.reference), Math.min(level, state.reference));
+}
+
+// Si el mensaje indica si el neutro está conectado, no hace falta deducirlo.
+function evaluateTagged(previous, connected, ma, now) {
+  const state = { ...(previous?.tagged ? previous : {}), tagged: true };
+  const key = connected ? 'on' : 'off';
+  const recent = state[key] && now - state[key].t <= SWITCH_MAX_MS ? state[key].values : [];
+  state[key] = { t: now, values: [...recent, ma].slice(-5) };
+  const usable = (phase) => phase && now - phase.t <= SWITCH_MAX_MS;
+  const evaluation = usable(state.on) && usable(state.off)
+    ? evaluatePair(median(state.on.values), median(state.off.values))
+    : { method: 'tagged', connected_ma: null, disconnected_ma: null, delta_ma: null, status: 'INDETERMINATE' };
+  return { state, evaluation: { ...evaluation, method: 'tagged' } };
 }
 
 function addHistory(history, timestamp, evaluation) {
@@ -220,6 +271,7 @@ function addHistory(history, timestamp, evaluation) {
     fault_index: faultIndex(evaluation.delta_ma),
     connected_ma: evaluation.connected_ma,
     disconnected_ma: evaluation.disconnected_ma,
+    sample_ma: evaluation.sample_ma ?? null,
     status: evaluation.status
   }].slice(-HISTORY_LIMIT);
 }
@@ -275,6 +327,7 @@ function buildGatewayTelemetry() {
       connected_ma: reading?.evaluation.connected_ma ?? null,
       disconnected_ma: reading?.evaluation.disconnected_ma ?? null,
       method: reading?.evaluation.method ?? null,
+      sample_ma: reading?.evaluation.sample_ma ?? null,
       battery_percentage: measurements.battery_percentage ?? null,
       fault_history: gatewayHistory.get(id) || [],
       life_status: status === 'CRITICAL' ? 'Crítico' : status === 'WARNING' ? 'Degradado' : status === 'OK' ? 'Operativo' : status === 'INDETERMINATE' ? 'Indeterminado' : 'Sin datos',
@@ -557,7 +610,12 @@ function processGatewayReading(payload) {
   if (hasConnected) {
     evaluation = evaluatePair(measurements.current_connected_ma, measurements.current_disconnected_ma);
   } else if (measurements.fault_current_ma !== null) {
-    evaluation = evaluateDifference(measurements.fault_current_ma);
+    const previous = switchStates.get(nodeId);
+    const outcome = typeof raw.neutral_connected === 'boolean'
+      ? evaluateTagged(previous, raw.neutral_connected, measurements.fault_current_ma, now)
+      : evaluateSwitching(previous?.tagged ? null : previous, measurements.fault_current_ma, now);
+    switchStates.set(nodeId, outcome.state);
+    evaluation = { ...outcome.evaluation, sample_ma: measurements.fault_current_ma };
   }
   // El estado lo decide siempre el servidor; se ignora el que envíe el gateway.
   const status = evaluation.status;
@@ -627,6 +685,7 @@ app.post('/api/v1/lorawan/telemetry', (req, res) => {
       measurements: {
         current_connected_ma: payload.current_connected_ma,
         current_disconnected_ma: payload.current_disconnected_ma,
+        neutral_connected: payload.neutral_connected,
         fault_current_ma: payload.fault_current_ma,
         fault_current_a: payload.fault_current_a,
         battery_percentage: payload.battery_percentage

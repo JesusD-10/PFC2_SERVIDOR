@@ -410,7 +410,9 @@ diferencia < -5 mA      -> INDETERMINATE (medición incoherente)
 
 Los límites se cambian en Render con `FAULT_MIN_MA` (5), `FAULT_CRITICAL_MA` (100) y `FAULT_CURRENT_MAX_MA` (1000).
 
-Si el nodo envía un solo valor (`fault_current_ma`, o `fault_current_a` en amperios), se toma directamente como la diferencia ya calculada por el nodo.
+Si el nodo envía una lectura por mensaje (`fault_current_ma`, o `fault_current_a` en amperios), el servidor detecta los cambios de nivel: un salto mayor que 5 mA y que el 50 % del nivel actual se toma como conexión o desconexión del neutro, y la diferencia es nivel alto menos nivel bajo (mediana de 5 lecturas). Hasta el primer cambio el estado es `INDETERMINATE`. Un nivel bajo (hasta 5 mA) sin cambios durante 3 minutos (`SWITCH_MAX_MS`) pasa a `OK`.
+
+Para no depender de esa deducción, el mensaje puede incluir `neutral_connected` (`true` o `false`).
 
 ## Endpoint de telemetría del gateway
 

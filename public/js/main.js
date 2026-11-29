@@ -497,7 +497,7 @@ function formatCurrent(value) {
 // La diferencia conectado/desconectado es corriente de falla solo si supera el mínimo (5 mA).
 function formatFault(node) {
   const value = node?.fault_current_ma;
-  if (value == null) return '—';
+  if (value == null) return node?.status === 'INDETERMINATE' ? 'Esperando cambio del neutro' : '—';
   return value > faultLimits.min_ma ? formatCurrent(value) : `Sin falla (${formatCurrent(value)})`;
 }
 
@@ -517,9 +517,9 @@ function formatBattery(value) {
   return value == null ? '—' : `${value}%`;
 }
 
-// Eje de 0 a 1000 mA comprimido: separa los valores bajos (5, 17, 50 mA) sin perder el rango de 1 A.
+// Eje uniforme de 0 a 1000 mA (1 A).
 let faultLimits = { min_ma: 5, critical_ma: 100, max_ma: 1000 };
-const toAxis = (ma) => ma == null ? null : Math.log10(1 + Math.max(0, Math.min(ma, faultLimits.max_ma)) / faultLimits.min_ma);
+const toAxis = (ma) => ma == null ? null : Math.max(0, Math.min(ma, faultLimits.max_ma));
 
 const faultBands = {
   id: 'faultBands',
@@ -537,10 +537,6 @@ const faultBands = {
     });
   }
 };
-
-const lineSeries = (label, color, key) => ({
-  label, key, data: [], borderColor: color, backgroundColor: color, borderWidth: 2, borderDash: [5, 4], pointRadius: 2, fill: false, hidden: true
-});
 
 const ctx = document.getElementById('opsChart').getContext('2d');
 const opsChart = new Chart(ctx, {
@@ -561,10 +557,9 @@ const opsChart = new Chart(ctx, {
         pointHoverRadius: 8,
         borderWidth: 3,
         fill: false,
-        tension: 0
-      },
-      lineSeries('Conectado', '#2563eb', 'connected_ma'),
-      lineSeries('Desconectado', '#64748b', 'disconnected_ma')
+        tension: 0,
+        spanGaps: true
+      }
     ]
   },
   options: {
@@ -576,14 +571,15 @@ const opsChart = new Chart(ctx, {
         callbacks: {
           label: (item) => {
             const point = item.dataset.points?.[item.dataIndex] || {};
-            const text = `${item.dataset.label}: ${formatCurrent(point[item.dataset.key])}`;
-            return text;
+            return [
+              `${item.dataset.label}: ${formatCurrent(point.fault_current_ma)}`,
+              `Conectado: ${formatCurrent(point.connected_ma)} · Desconectado: ${formatCurrent(point.disconnected_ma)}`
+            ];
           }
         }
       },
       legend: {
         labels: {
-          filter: (item, data) => item.datasetIndex === 0 || !data.datasets[item.datasetIndex].hidden,
           color: '#0f172a'
         }
       }
@@ -602,10 +598,8 @@ const opsChart = new Chart(ctx, {
         min: 0,
         max: toAxis(1000),
         afterBuildTicks: (axis) => {
-          axis.ticks = [...new Set([0, faultLimits.min_ma, 17, 50, faultLimits.critical_ma, 200, 500, faultLimits.max_ma])]
-            .filter((ma) => ma <= faultLimits.max_ma)
-            .sort((a, b) => a - b)
-            .map((ma) => ({ value: toAxis(ma), ma }));
+          const step = faultLimits.max_ma / 10;
+          axis.ticks = Array.from({ length: 11 }, (_item, index) => ({ value: index * step, ma: index * step }));
         },
         ticks: {
           autoSkip: false,
@@ -614,7 +608,7 @@ const opsChart = new Chart(ctx, {
         },
         title: {
           display: true,
-          text: 'Corriente de falla (mA)',
+          text: 'Diferencia conectado − desconectado (mA)',
           color: '#475569'
         },
         grid: { color: 'rgba(148, 163, 184, 0.25)' }
@@ -831,6 +825,7 @@ if (locationNodeSelect) {
 }
 
 let selectedNodeId = 'NODE-001';
+let nodePickedByUser = false;
 
 function getDistrictNodes(data, districtName) {
   if (!data || !Array.isArray(data.geo_nodes)) return [];
@@ -856,6 +851,11 @@ function updateNodeSelector(nodes) {
   }
 
   setOptions(nodeSelect, filtered.map((node) => `<option value="${node.id}">${node.name} (${node.status})</option>`).join(''));
+  // Al abrir la página se muestra un nodo que tenga lecturas, salvo que el usuario elija otro.
+  if (!nodePickedByUser && !filtered.find((node) => node.id === selectedNodeId)?.received_at) {
+    const active = filtered.find((node) => node.received_at);
+    if (active) selectedNodeId = active.id;
+  }
   if (!filtered.some((node) => node.id === selectedNodeId)) selectedNodeId = filtered[0].id;
   nodeSelect.value = selectedNodeId;
 
@@ -893,12 +893,8 @@ function updateChart(data) {
   opsChart.options.scales.y.max = toAxis(faultLimits.max_ma);
 
   opsChart.data.labels = history.map((point) => new Date(point.timestamp).toLocaleTimeString('es-PE', { timeZone: 'America/Lima', hour12: false }));
-  opsChart.data.datasets.forEach((item, index) => {
-    item.points = history;
-    item.data = history.map((point) => toAxis(point[item.key]));
-    item.spanGaps = false;
-    if (index > 0) item.hidden = !item.data.some((value) => value != null);
-  });
+  dataset.points = history;
+  dataset.data = history.map((point) => toAxis(point.fault_current_ma));
   dataset.pointBackgroundColor = history.map((point) => statusColors[point.status] || '#94a3b8');
   dataset.pointRadius = history.length > 20 ? 3 : 6;
   dataset.label = selectedNode ? `Corriente de falla · ${selectedNode.name}` : 'Corriente de falla';
@@ -964,7 +960,7 @@ function renderMap(data) {
       Distrito: ${node.district}<br>
       Estado: ${node.status}<br>
       Corriente de falla: ${formatFault(node)}<br>
-      ${node.method === 'pair' ? `Conectado: ${formatCurrent(node.connected_ma)} · Desconectado: ${formatCurrent(node.disconnected_ma)}<br>` : ''}
+      ${node.method ? `Conectado: ${formatCurrent(node.connected_ma)} · Desconectado: ${formatCurrent(node.disconnected_ma)}<br>` : ''}
       Batería: ${formatBattery(node.battery_percentage)}<br>
       ${isTestNetwork() ? (node.id === networkConfig.substation.nodeId ? 'Central de prueba' : 'A 3 m de la central') : 'Rango: 2.0 km aprox.'}
     `);
@@ -1004,7 +1000,7 @@ function getNodeHealthMeta(node) {
     return { label: 'Sin lectura', className: 'no-data', detail: 'Aún no se reciben lecturas de este nodo' };
   }
   if (status === 'INDETERMINATE') {
-    return { label: 'Indeterminado', className: 'no-data', detail: 'Falta comparar las corrientes con neutro conectado y desconectado' };
+    return { label: 'Indeterminado', className: 'no-data', detail: 'Esperando un cambio del neutro para comparar las corrientes' };
   }
   if (status === 'CRITICAL') {
     return { label: 'Crítico', className: 'critical', detail: 'Riesgo máximo de interrupción' };
@@ -1039,7 +1035,7 @@ function renderNodeHealthSummary(data) {
       <p>${health.detail}</p>
       ${faultDisplay(node)}
       <div class="health-metrics">
-        ${node.method === 'pair' ? `<span>Conectado: ${formatCurrent(node.connected_ma)}</span><span>Desconectado: ${formatCurrent(node.disconnected_ma)}</span>` : ''}
+        ${node.method ? `<span>Última lectura: ${formatCurrent(node.sample_ma)}</span><span>Conectado: ${formatCurrent(node.connected_ma)}</span><span>Desconectado: ${formatCurrent(node.disconnected_ma)}</span>` : ''}
         <span>Batería: ${formatBattery(node.battery_percentage)}</span>
         <span data-age="${node.id}">${formatAge(node)}</span>
       </div>
@@ -1063,7 +1059,7 @@ function renderNodeList(data) {
             </div>
             ${faultDisplay(node)}
             <div class="node-meta">
-        ${node.method === 'pair' ? `<span>Conectado: ${formatCurrent(node.connected_ma)}</span><span>Desconectado: ${formatCurrent(node.disconnected_ma)}</span>` : ''}
+        ${node.method ? `<span>Última lectura: ${formatCurrent(node.sample_ma)}</span><span>Conectado: ${formatCurrent(node.connected_ma)}</span><span>Desconectado: ${formatCurrent(node.disconnected_ma)}</span>` : ''}
               <span>Batería: ${formatBattery(node.battery_percentage)}</span>
         <span data-age="${node.id}">${formatAge(node)}</span>
             </div>
@@ -1226,6 +1222,7 @@ districtSelect.addEventListener('change', () => {
 });
 
 nodeSelect.addEventListener('change', () => {
+  nodePickedByUser = true;
   selectedNodeId = nodeSelect.value;
   const currentNodes = getDistrictNodes(window.currentTelemetryData, districtSelect.value);
   const node = currentNodes.find((item) => item.id === selectedNodeId);
