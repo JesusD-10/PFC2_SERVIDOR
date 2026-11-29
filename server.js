@@ -318,6 +318,11 @@ function pickNextFaultNode(previousNodeId) {
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
+// Corriente de falla simulada (mA): 9 de cada 10 fallas entre 30 y 70; el resto, entre 10 y 30.
+function simulatedFaultLevel() {
+  return Math.random() < 0.9 ? { min: 30, max: 70, base: randomBetween(34, 66) } : { min: 10, max: 30, base: randomBetween(14, 26) };
+}
+
 function simulateNodeState() {
   if (!networkConfig || !networkConfig.nodes.length) return [];
 
@@ -329,7 +334,7 @@ function simulateNodeState() {
     const faultNodeCatalog = pickNextFaultNode(activeFault?.nodeId || null);
     activeFault = {
       nodeId: faultNodeCatalog.id,
-      severity: Math.random() < 0.45 ? 'CRITICAL' : 'WARNING',
+      level: simulatedFaultLevel(),
       ticksRemaining: FAULT_DURATION_TICKS,
       isNew: true
     };
@@ -340,8 +345,8 @@ function simulateNodeState() {
   const timestamp = formatTimestamp();
   nodeStates = nodeStates.map((node) => {
     const inFault = node.id === activeFault.nodeId;
-    const critical = activeFault.severity === 'CRITICAL';
-    const delta = inFault ? (critical ? randomBetween(FAULT_CRITICAL_MA, FAULT_CRITICAL_MA * 2.5) : randomBetween(FAULT_MIN_MA * 3, FAULT_CRITICAL_MA * 0.9)) : randomBetween(0, FAULT_MIN_MA * 0.8);
+    const { base, min, max } = activeFault.level;
+    const delta = inFault ? clamp(base + randomBetween(-4, 4), min, max) : randomBetween(0, FAULT_MIN_MA * 0.8);
     const disconnected = round1(randomBetween(0.5, 2));
     const evaluation = evaluatePair(round1(disconnected + delta), disconnected);
 
@@ -357,7 +362,7 @@ function simulateNodeState() {
       received_at: timestamp,
       battery_percentage: Math.max(5, node.battery_percentage - (Math.random() < 0.01 ? 1 : 0)),
       fault_history: addHistory(node.fault_history, timestamp, evaluation),
-      life_status: !inFault ? 'Operativo' : critical ? 'Crítico' : 'Degradado',
+      life_status: { OK: 'Operativo', WARNING: 'Degradado', CRITICAL: 'Crítico' }[evaluation.status],
       exact_location: `${node.fault_zone} · ${inFault ? 'falla detectada' : 'sin anomalía detectada'}`
     };
   });
