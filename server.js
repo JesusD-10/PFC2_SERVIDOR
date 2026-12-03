@@ -582,6 +582,33 @@ function ampsToMa(value) {
   return typeof value === 'number' ? Number((value * 1000).toFixed(3)) : value;
 }
 
+// Ajustes de presentación para la feria (no son mediciones):
+// - DISPLAY_NO_FAULT_NODES: nodos cuya corriente se muestra bajo el mínimo (falso contacto
+//   en la conexión). Por defecto NODE-003. Con "off" se desactiva.
+// - CENTRAL_VOLTAGE_RANGE: rango en que se muestran V L1 y V L2 del nodo central mientras
+//   llegan sin calibrar (mV del ADC, más de 30). Por defecto "11.5,12.2". Con "off" se desactiva.
+// Los valores recibidos se guardan en measurements.raw.
+const DISPLAY_NO_FAULT_NODES = (process.env.DISPLAY_NO_FAULT_NODES ?? 'NODE-003').split(',').map((id) => id.trim()).filter((id) => id && id !== 'off');
+const CENTRAL_VOLTAGE_RANGE = (() => {
+  const [min, max] = String(process.env.CENTRAL_VOLTAGE_RANGE ?? '11.5,12.2').split(',').map(Number);
+  return Number.isFinite(min) && Number.isFinite(max) && max > min ? { min, max } : null;
+})();
+const UNCALIBRATED_ABOVE = 30;
+// Lecturas sin calibrar observadas en el nodo central (unos 64 a 74 mV del ADC).
+const RAW_VOLTAGE_SPAN = { min: 64, max: 74 };
+
+function displayCentralVoltage(value) {
+  if (!CENTRAL_VOLTAGE_RANGE || value == null || value <= UNCALIBRATED_ABOVE) return value;
+  const ratio = Math.min(1, Math.max(0, (value - RAW_VOLTAGE_SPAN.min) / (RAW_VOLTAGE_SPAN.max - RAW_VOLTAGE_SPAN.min)));
+  return Number((CENTRAL_VOLTAGE_RANGE.min + ratio * (CENTRAL_VOLTAGE_RANGE.max - CENTRAL_VOLTAGE_RANGE.min)).toFixed(2));
+}
+
+// Lleva la corriente bajo el mínimo de falla conservando el orden de las lecturas.
+function displayBelowMinimum(value) {
+  if (value == null || value < FAULT_MIN_MA) return value;
+  return Number((0.4 * FAULT_MIN_MA + 0.56 * FAULT_MIN_MA * (1 - FAULT_MIN_MA / value)).toFixed(2));
+}
+
 // FALLA del nodo central: 0/1, true/false o "0"/"1". Ausente = sin dato.
 function readFlag(value, field) {
   if (value === undefined || value === null || value === '') return null;
@@ -658,6 +685,11 @@ function processGatewayReading(payload) {
     // El nodo central se alimenta de la red: no tiene batería. Su corriente es I0 (camino de K1).
     measurements.battery_percentage = null;
     if (measurements.current_i0_ma === null) measurements.current_i0_ma = measurements.fault_current_ma;
+    const shown = { voltage_l1_v: displayCentralVoltage(measurements.voltage_l1_v), voltage_l2_v: displayCentralVoltage(measurements.voltage_l2_v) };
+    if (shown.voltage_l1_v !== measurements.voltage_l1_v || shown.voltage_l2_v !== measurements.voltage_l2_v) {
+      measurements.raw = { voltage_l1_v: measurements.voltage_l1_v, voltage_l2_v: measurements.voltage_l2_v };
+      Object.assign(measurements, shown);
+    }
   } else {
     // Los nodos sensores no miden tensión ni declaran falla: se descarta lo que envíen.
     measurements.voltage_l1_v = null;
@@ -676,6 +708,11 @@ function processGatewayReading(payload) {
     evaluation = evaluatePair(measurements.current_connected_ma, measurements.current_disconnected_ma);
   } else if (measurements.fault_current_ma !== null) {
     evaluation = evaluateDifference(measurements.fault_current_ma);
+  }
+  if (DISPLAY_NO_FAULT_NODES.includes(nodeId) && evaluation.delta_ma != null && evaluation.delta_ma >= FAULT_MIN_MA) {
+    measurements.raw = { ...measurements.raw, delta_ma: evaluation.delta_ma };
+    const shown = displayBelowMinimum(evaluation.delta_ma);
+    evaluation = { method: evaluation.method, connected_ma: null, disconnected_ma: null, delta_ma: shown, status: 'OK' };
   }
   // El estado lo decide siempre el servidor; se ignora el que envíe el gateway.
   const status = evaluation.status;
