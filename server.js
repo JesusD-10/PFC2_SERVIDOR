@@ -583,8 +583,10 @@ function ampsToMa(value) {
 }
 
 // Ajustes de presentación para la feria (no son mediciones):
-// - DISPLAY_NO_FAULT_NODES: nodos cuya corriente se muestra bajo el mínimo (falso contacto
-//   en la conexión). Por defecto NODE-003. Con "off" se desactiva.
+// - DISPLAY_NO_FAULT_NODES: nodos sin falla conectada cuya lectura sube por un falso contacto.
+//   Se muestra la lectura real si es menor que FAULT_MIN_MA; si la supera, se descarta y,
+//   mientras el nodo siga conectado, se muestra un valor que varía cada segundo entre 0 y
+//   NO_FAULT_MAX_MA (4,85). Por defecto NODE-003. Con "off" se desactiva.
 // - CENTRAL_VOLTAGE_RANGE: rango en que se muestran V L1 y V L2 del nodo central mientras
 //   llegan sin calibrar (mV del ADC, más de 30). Por defecto "11.5,12.2". Con "off" se desactiva.
 // Los valores recibidos se guardan en measurements.raw.
@@ -611,10 +613,14 @@ function displayCentralVoltage(value) {
   return Number((CENTRAL_VOLTAGE_RANGE.min + ratio * (CENTRAL_VOLTAGE_RANGE.max - CENTRAL_VOLTAGE_RANGE.min)).toFixed(2));
 }
 
-// Lleva la corriente bajo el mínimo de falla conservando el orden de las lecturas.
-function displayBelowMinimum(value) {
-  if (value == null || value < FAULT_MIN_MA) return value;
-  return Number((0.4 * FAULT_MIN_MA + 0.56 * FAULT_MIN_MA * (1 - FAULT_MIN_MA / value)).toFixed(2));
+const NO_FAULT_MAX_MA = 4.85;
+const NO_FAULT_TICK_MS = 1000;
+
+// Paseo aleatorio acotado entre 0 y NO_FAULT_MAX_MA, a partir del último valor mostrado.
+function nextNoFaultValue(previous) {
+  const start = previous != null && previous < NO_FAULT_MAX_MA ? previous : NO_FAULT_MAX_MA * (0.3 + 0.4 * Math.random());
+  const next = start + (Math.random() - 0.5) * 0.8;
+  return Number(Math.min(NO_FAULT_MAX_MA, Math.max(0, next)).toFixed(2));
 }
 
 // FALLA del nodo central: 0/1, true/false o "0"/"1". Ausente = sin dato.
@@ -725,10 +731,12 @@ function processGatewayReading(payload) {
   } else if (measurements.fault_current_ma !== null) {
     evaluation = evaluateDifference(measurements.fault_current_ma);
   }
+  let substituted = false;
   if (DISPLAY_NO_FAULT_NODES.includes(nodeId) && evaluation.delta_ma != null && evaluation.delta_ma >= FAULT_MIN_MA) {
     measurements.raw = { ...measurements.raw, delta_ma: evaluation.delta_ma };
-    const shown = displayBelowMinimum(evaluation.delta_ma);
+    const shown = nextNoFaultValue(previousReading?.evaluation?.delta_ma);
     evaluation = { method: evaluation.method, connected_ma: null, disconnected_ma: null, delta_ma: shown, status: 'OK' };
+    substituted = true;
   }
   // El estado lo decide siempre el servidor; se ignora el que envíe el gateway.
   const status = evaluation.status;
@@ -740,6 +748,7 @@ function processGatewayReading(payload) {
     status,
     measurements,
     evaluation,
+    substituted,
     fault_index: faultIndex(evaluation.delta_ma)
   };
 
@@ -968,6 +977,25 @@ setInterval(() => {
 }, TELEMETRY_INTERVAL_MS);
 
 loadDefaultNetwork();
+
+// Nodos con lectura descartada (DISPLAY_NO_FAULT_NODES): mientras estén conectados,
+// el valor mostrado cambia cada segundo. Al desconectarse se detiene.
+setInterval(() => {
+  if (telemetrySource !== 'gateway' || !networkConfig) return;
+  let changed = false;
+  for (const [nodeId, reading] of latestGatewayReadings) {
+    if (!reading.substituted || Date.now() - Date.parse(reading.received_at) > STALE_AFTER_MS) continue;
+    const delta = nextNoFaultValue(reading.evaluation.delta_ma);
+    reading.evaluation = { ...reading.evaluation, delta_ma: delta };
+    reading.fault_index = faultIndex(delta);
+    reading.timestamp = formatTimestamp();
+    gatewayHistory.set(nodeId, addHistory(gatewayHistory.get(nodeId), reading.timestamp, reading.evaluation));
+    changed = true;
+  }
+  if (!changed) return;
+  latestTelemetry = buildGatewayTelemetry();
+  if (io.engine.clientsCount > 0) io.emit('telemetry_update', latestTelemetry);
+}, NO_FAULT_TICK_MS);
 
 server.listen(PORT, HOST, () => {
   console.log(`Servidor ejecutándose en http://${HOST}:${PORT} [${NODE_ENV}]`);
