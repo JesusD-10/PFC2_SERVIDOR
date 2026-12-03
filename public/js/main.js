@@ -85,7 +85,7 @@ function renderScalePanel() {
   });
   document.getElementById('scale-points').replaceChildren(...points);
   const reading = window.currentTelemetryData?.geo_nodes?.find(node => node.id === scaleNode.value);
-  const state = { OK: 'Operativo', CRITICAL: 'Crítico', WARNING: 'Advertencia', NO_DATA: 'Sin lectura', INDETERMINATE: 'Indeterminado' };
+  const state = { OK: 'Operativo', CRITICAL: 'Crítico', WARNING: 'Advertencia', NO_DATA: 'Sin lectura', INDETERMINATE: 'Indeterminado', OFFLINE: 'Desconectado' };
   document.getElementById('scale-reading').textContent = `${scaleNode.value} · Radio de prueba: 3 m · Estado: ${state[reading?.status] || 'Sin lectura'} · Corriente de falla: ${formatFault(reading)}`;
 }
 
@@ -469,9 +469,11 @@ function readingAge(node) {
   return Math.max(0, Date.parse(data.server_time) - Date.parse(node.received_at) + Date.now() - (data.arrived_at || Date.now()));
 }
 
+// Los nodos transmiten cada 3 s; sin lecturas durante 30 s se consideran desconectados.
 function isStale(node) {
+  if (node?.status === 'OFFLINE') return true;
   const age = readingAge(node);
-  return age != null && age > (window.currentTelemetryData.stale_after_ms || 60000);
+  return age != null && age > (window.currentTelemetryData.stale_after_ms || 30000);
 }
 
 function formatAge(node) {
@@ -479,7 +481,22 @@ function formatAge(node) {
   if (age == null) return 'Sin lecturas';
   const seconds = Math.round(age / 1000);
   const text = seconds < 60 ? `hace ${seconds} s` : `hace ${Math.floor(seconds / 60)} min ${seconds % 60} s`;
-  return `${text}${isStale(node) ? ' · sin señal' : ''}`;
+  return `${text}${isStale(node) ? ' · desconectado' : ''}`;
+}
+
+// Solo el nodo central mide la tensión de L1 y L2 respecto de tierra.
+function isCentral(node) {
+  return Boolean(node?.is_central) || node?.id === networkConfig?.substation?.nodeId;
+}
+
+function centralNode() {
+  return window.currentTelemetryData?.geo_nodes?.find(isCentral) || null;
+}
+
+function voltageSpans(node) {
+  if (!isCentral(node)) return '';
+  return `<span>V L1–tierra: ${formatVoltage(node.voltage_l1_v)}</span>
+        <span>V L2–tierra: ${formatVoltage(node.voltage_l2_v)}</span>`;
 }
 
 // Reescribe un selector solo si cambió, para no cerrarlo mientras se usa.
@@ -574,10 +591,11 @@ const opsChart = new Chart(ctx, {
         callbacks: {
           label: (item) => {
             const point = item.dataset.points?.[item.dataIndex] || {};
-            return [
-              `${item.dataset.label}: ${formatCurrent(point.fault_current_ma)}`,
-              `V L1–tierra: ${formatVoltage(point.voltage_l1_v)} · V L2–tierra: ${formatVoltage(point.voltage_l2_v)}`
-            ];
+            const lines = [`${item.dataset.label}: ${formatCurrent(point.fault_current_ma)}`];
+            if (point.voltage_l1_v != null || point.voltage_l2_v != null) {
+              lines.push(`V L1–tierra: ${formatVoltage(point.voltage_l1_v)} · V L2–tierra: ${formatVoltage(point.voltage_l2_v)}`);
+            }
+            return lines;
           }
         }
       },
@@ -938,7 +956,8 @@ function renderMap(data) {
     const colorMap = {
       OK: '#22c55e',
       WARNING: '#f59e0b',
-      CRITICAL: '#ef4444'
+      CRITICAL: '#ef4444',
+      OFFLINE: '#94a3b8'
     };
 
     const baseColor = colorMap[node.status] || '#38bdf8';
@@ -964,7 +983,7 @@ function renderMap(data) {
       Distrito: ${node.district}<br>
       Estado: ${node.status}<br>
       Corriente de falla: ${formatFault(node)}<br>
-      V L1–tierra: ${formatVoltage(node.voltage_l1_v)} · V L2–tierra: ${formatVoltage(node.voltage_l2_v)}<br>
+      ${isCentral(node) ? `V L1–tierra: ${formatVoltage(node.voltage_l1_v)} · V L2–tierra: ${formatVoltage(node.voltage_l2_v)}<br>` : ''}
       Batería: ${formatBattery(node.battery_percentage)}<br>
       ${isTestNetwork() ? (node.id === networkConfig.substation.nodeId ? 'Central de prueba' : 'A 3 m de la central') : 'Rango: 2.0 km aprox.'}
     `);
@@ -1000,6 +1019,9 @@ function getFilteredNodes(data, districtName) {
 
 function getNodeHealthMeta(node) {
   const status = String(node?.status || 'OK').toUpperCase();
+  if (status !== 'NO_DATA' && isStale(node)) {
+    return { label: 'Desconectado', className: 'no-data', detail: 'Sin paquetes en los últimos 30 s' };
+  }
   if (status === 'NO_DATA') {
     return { label: 'Sin lectura', className: 'no-data', detail: 'Aún no se reciben lecturas de este nodo' };
   }
@@ -1040,8 +1062,7 @@ function renderNodeHealthSummary(data) {
       ${faultDisplay(node)}
       <div class="health-metrics">
         ${['WARNING', 'CRITICAL'].includes(node.status) ? `<span>Resistencia estimada: ${analyzeNode.estimateResistance(node.fault_current_ma).text}</span>` : ''}
-        <span>V L1–tierra: ${formatVoltage(node.voltage_l1_v)}</span>
-        <span>V L2–tierra: ${formatVoltage(node.voltage_l2_v)}</span>
+        ${voltageSpans(node)}
         <span>Batería: ${formatBattery(node.battery_percentage)}</span>
         <span data-age="${node.id}">${formatAge(node)}</span>
       </div>
@@ -1066,8 +1087,7 @@ function renderNodeList(data) {
             ${faultDisplay(node)}
             <div class="node-meta">
         ${['WARNING', 'CRITICAL'].includes(node.status) ? `<span>Resistencia estimada: ${analyzeNode.estimateResistance(node.fault_current_ma).text}</span>` : ''}
-        <span>V L1–tierra: ${formatVoltage(node.voltage_l1_v)}</span>
-        <span>V L2–tierra: ${formatVoltage(node.voltage_l2_v)}</span>
+        ${voltageSpans(node)}
               <span>Batería: ${formatBattery(node.battery_percentage)}</span>
         <span data-age="${node.id}">${formatAge(node)}</span>
             </div>
@@ -1122,7 +1142,7 @@ let lastAnalysisKey = null;
 function renderAnalysis() {
   const node = window.currentTelemetryData?.geo_nodes?.find((item) => item.id === selectedNodeId);
   if (!node) return;
-  const analysis = analyzeNode(node, { limits: faultLimits, stale: isStale(node) });
+  const analysis = analyzeNode(node, { limits: faultLimits, stale: isStale(node), lineVoltages: centralNode() });
   const key = JSON.stringify([node.id, analysis]);
   if (key === lastAnalysisKey) return;
   lastAnalysisKey = key;

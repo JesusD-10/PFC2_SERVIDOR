@@ -153,8 +153,8 @@ let activeFault = null;
 
 const FAULT_DURATION_TICKS = 12;
 const HISTORY_LIMIT = 60;
-// Sin lecturas durante este tiempo, el dashboard marca el nodo "sin señal".
-const STALE_AFTER_MS = 60000;
+// Los nodos transmiten cada 3 s; sin lecturas durante 30 s el nodo se marca desconectado.
+const STALE_AFTER_MS = 30000;
 
 function positiveEnv(name, fallback) {
   const value = Number(process.env[name]);
@@ -232,6 +232,7 @@ function initNodeStates() {
 
   return configuredNodes.map((node, index) => ({
     ...node,
+    is_central: index === 0,
     id: node.nodeId || node.id || `NODE-${String(index + 1).padStart(3, '0')}`,
     name: node.name || (index === 0 ? 'Subestación principal' : `Nodo ${String(index + 1).padStart(3, '0')}`),
     district: node.district || 'Sin distrito',
@@ -259,15 +260,30 @@ function getConfiguredNodeIds() {
   return getConfiguredNodes().map((node, index) => node.nodeId || `NODE-${String(index + 1).padStart(3, '0')}`);
 }
 
+// Solo el nodo central (la subestación, primer nodo de la red) mide la tensión de L1 y L2;
+// los nodos sensores miden únicamente la corriente de falla.
+function isCentralNode(nodeId) {
+  return getConfiguredNodeIds()[0] === nodeId;
+}
+
+function centralVoltages(nodes) {
+  const central = (nodes || []).find((node) => node.is_central);
+  return central ? { voltage_l1_v: central.voltage_l1_v ?? null, voltage_l2_v: central.voltage_l2_v ?? null } : null;
+}
+
 function buildGatewayTelemetry() {
   const configuredNodes = getConfiguredNodes();
   const nodeList = configuredNodes.map((node, index) => {
     const id = node.nodeId || `NODE-${String(index + 1).padStart(3, '0')}`;
     const reading = latestGatewayReadings.get(id);
     const measurements = reading?.measurements || {};
-    const status = reading?.status || 'NO_DATA';
+    const isCentral = index === 0;
+    const offline = reading ? Date.now() - Date.parse(reading.received_at) > STALE_AFTER_MS : false;
+    const status = offline ? 'OFFLINE' : reading?.status || 'NO_DATA';
     return {
       id,
+      is_central: isCentral,
+      last_status: reading?.status || null,
       name: node.name || `Nodo ${String(index + 1).padStart(3, '0')}`,
       district: node.district || 'Sin distrito',
       lat: Number(node.latitude ?? node.lat),
@@ -278,11 +294,11 @@ function buildGatewayTelemetry() {
       connected_ma: reading?.evaluation.connected_ma ?? null,
       disconnected_ma: reading?.evaluation.disconnected_ma ?? null,
       method: reading?.evaluation.method ?? null,
-      voltage_l1_v: measurements.voltage_l1_v ?? null,
-      voltage_l2_v: measurements.voltage_l2_v ?? null,
+      voltage_l1_v: isCentral ? measurements.voltage_l1_v ?? null : null,
+      voltage_l2_v: isCentral ? measurements.voltage_l2_v ?? null : null,
       battery_percentage: measurements.battery_percentage ?? null,
       fault_history: gatewayHistory.get(id) || [],
-      life_status: status === 'CRITICAL' ? 'Crítico' : status === 'WARNING' ? 'Degradado' : status === 'OK' ? 'Operativo' : status === 'INDETERMINATE' ? 'Indeterminado' : 'Sin datos',
+      life_status: { CRITICAL: 'Crítico', WARNING: 'Degradado', OK: 'Operativo', INDETERMINATE: 'Indeterminado', OFFLINE: 'Desconectado' }[status] || 'Sin datos',
       exact_location: node.address || node.fault_zone || 'Ubicación configurada',
       gateway_id: reading?.gateway_id || null,
       reading_timestamp: reading?.timestamp || null,
@@ -357,8 +373,9 @@ function simulateNodeState() {
       fault_index: faultIndex(evaluation.delta_ma),
       connected_ma: evaluation.connected_ma,
       disconnected_ma: evaluation.disconnected_ma,
-      voltage_l1_v: round1(inFault ? randomBetween(8, 10.5) : randomBetween(11.8, 12.2)),
-      voltage_l2_v: round1(inFault ? randomBetween(13.5, 16) : randomBetween(11.8, 12.2)),
+      // Solo el nodo central mide tensión; la falla simulada desbalancea L1 y L2 en toda la red.
+      voltage_l1_v: node.is_central ? round1(randomBetween(8, 10.5)) : null,
+      voltage_l2_v: node.is_central ? round1(randomBetween(13.5, 16)) : null,
       received_at: timestamp,
       battery_percentage: Math.max(5, node.battery_percentage - (Math.random() < 0.01 ? 1 : 0)),
       fault_history: addHistory(node.fault_history, timestamp, evaluation),
@@ -556,6 +573,11 @@ function processGatewayReading(payload) {
     error.statusCode = 400;
     throw error;
   }
+  // Los nodos sensores no miden tensión: se descarta cualquier valor que envíen.
+  if (!isCentralNode(nodeId)) {
+    measurements.voltage_l1_v = null;
+    measurements.voltage_l2_v = null;
+  }
 
   const now = Date.now();
   const timestamp = payload.timestamp ? new Date(payload.timestamp).toISOString() : formatTimestamp(now);
@@ -732,7 +754,11 @@ app.post('/api/v1/ai/analyze', (req, res) => {
   const current = latestTelemetry?.geo_nodes?.find((node) => node.id === (eventData.nodeId || eventData.node_id));
   if (!current) return res.status(404).json({ error: 'El nodo no existe en la red activa.' });
   const stale = current.received_at ? Date.now() - Date.parse(current.received_at) > STALE_AFTER_MS : false;
-  const analysis = analyzeNode(current, { limits: { min_ma: FAULT_MIN_MA, critical_ma: FAULT_CRITICAL_MA }, stale });
+  const analysis = analyzeNode(current, {
+    limits: { min_ma: FAULT_MIN_MA, critical_ma: FAULT_CRITICAL_MA },
+    stale,
+    lineVoltages: centralVoltages(latestTelemetry?.geo_nodes)
+  });
   const aiResponse = {
     method: 'rules',
     summary: `${current.name}: ${analysis.title}.`,
@@ -773,10 +799,15 @@ io.on('connection', (socket) => {
   });
 });
 
-// Un solo reloj de simulación para todos los clientes.
+// Un solo reloj para todos los clientes. Con el gateway se reenvía el estado aunque no
+// lleguen paquetes, para que un nodo que dejó de transmitir pase a "Desconectado".
 setInterval(() => {
-  if (telemetrySource === 'simulator' && io.engine.clientsCount > 0) {
+  if (io.engine.clientsCount === 0) return;
+  if (telemetrySource === 'simulator') {
     io.emit('telemetry_update', generateTelemetryData());
+  } else if (networkConfig) {
+    latestTelemetry = buildGatewayTelemetry();
+    io.emit('telemetry_update', latestTelemetry);
   }
 }, TELEMETRY_INTERVAL_MS);
 

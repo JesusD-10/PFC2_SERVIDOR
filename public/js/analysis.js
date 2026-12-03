@@ -26,8 +26,9 @@
   }
 
   // La línea fallada baja su tensión respecto de tierra y la otra sube.
-  function suspectedLine(node) {
-    const { voltage_l1_v: l1, voltage_l2_v: l2 } = node;
+  // Las tensiones las mide solo el nodo central.
+  function suspectedLine(voltages) {
+    const { voltage_l1_v: l1, voltage_l2_v: l2 } = voltages || {};
     if (l1 == null || l2 == null || l1 + l2 <= 0) return null;
     if (Math.abs(l1 - l2) / (l1 + l2) < VOLTAGE_UNBALANCE) return 'none';
     return l1 < l2 ? 'L1' : 'L2';
@@ -66,11 +67,12 @@
         'Revisar en TEKTELIC que lleguen sus mensajes.'
       ]);
     }
-    if (options.stale) {
-      const last = value == null ? 'sin corriente válida' : `${ma(value)} (${node.status === 'OK' ? 'sin falla' : 'con falla'})`;
-      return result('no-data', 'Sin señal', `El nodo dejó de transmitir. Su último dato fue ${last}, y el estado actual de la línea se desconoce.`, [
+    if (options.stale || node.status === 'OFFLINE') {
+      const lastStatus = node.last_status || node.status;
+      const last = value == null ? 'sin corriente válida' : `${ma(value)} (${lastStatus === 'OK' ? 'sin falla' : 'con falla'})`;
+      return result('no-data', 'Desconectado', `El nodo dejó de transmitir. Su último dato fue ${last}, y el estado actual de la línea se desconoce.`, [
         'Revisar alimentación, antena y enlace LoRaWAN del nodo.',
-        node.status === 'OK' ? 'No asumir que la línea está sana hasta recibir una lectura.' : 'Tratar la falla como vigente hasta confirmar lo contrario.'
+        lastStatus === 'OK' ? 'No asumir que la línea está sana hasta recibir una lectura.' : 'Tratar la falla como vigente hasta confirmar lo contrario.'
       ]);
     }
     if (node.status === 'INDETERMINATE') {
@@ -80,8 +82,11 @@
       ]);
     }
 
-    const line = suspectedLine(node);
-    const voltages = line ? `V L1: ${volts(node.voltage_l1_v)}, V L2: ${volts(node.voltage_l2_v)}` : '';
+    const lineVoltages = node.is_central ? node : options.lineVoltages;
+    const line = suspectedLine(lineVoltages);
+    const voltages = line
+      ? `V L1: ${volts(lineVoltages.voltage_l1_v)}, V L2: ${volts(lineVoltages.voltage_l2_v)}${node.is_central ? '' : ', medidas en el nodo central'}`
+      : '';
     const battery = node.battery_percentage != null && node.battery_percentage < LOW_BATTERY
       ? [`Batería en ${node.battery_percentage} %: recargarla o cambiarla para no perder la supervisión.`] : [];
 
