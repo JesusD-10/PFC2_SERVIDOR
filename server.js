@@ -543,7 +543,7 @@ app.post('/api/v1/network/configurations/:id/load', (req, res) => {
 });
 
 app.get('/api/v1/telemetry-mode', (_req, res) => {
-  res.json({ source: telemetrySource, gateway_readings: latestGatewayReadings.size, last_attempt: lastGatewayAttempt });
+  res.json({ source: telemetrySource, gateway_readings: latestGatewayReadings.size, last_attempt: lastGatewayAttempt, last_attempt_by_node: Object.fromEntries(lastAttemptByNode), recent_attempts: recentAttempts });
 });
 
 app.post('/api/v1/telemetry-mode', (req, res) => {
@@ -774,10 +774,19 @@ function processGatewayReading(payload) {
 
 // Último intento recibido, aceptado o rechazado, para diagnosticar el enlace.
 let lastGatewayAttempt = null;
+// Diagnóstico del enlace: último intento por nodo y los 30 más recientes, con lo recibido.
+const lastAttemptByNode = new Map();
+const recentAttempts = [];
 app.use(['/api/v1/gateway/telemetry', '/api/v1/lorawan/telemetry'], (req, res, next) => {
   const json = res.json.bind(res);
   res.json = (body) => {
     lastGatewayAttempt = { at: formatTimestamp(), route: req.originalUrl, http_status: res.statusCode, error: body?.error || null };
+    const payload = req.body?.payload?.data && !req.body.payload.node_id ? req.body.payload.data : req.body?.payload || req.body || {};
+    const nodeId = String(payload.node_id || 'sin node_id');
+    const attempt = { ...lastGatewayAttempt, node_id: nodeId, received: JSON.stringify(payload).slice(0, 300) };
+    lastAttemptByNode.set(nodeId, attempt);
+    recentAttempts.push(attempt);
+    if (recentAttempts.length > 30) recentAttempts.shift();
     return json(body);
   };
   next();
