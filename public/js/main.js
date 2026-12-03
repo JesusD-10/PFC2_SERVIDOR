@@ -495,8 +495,21 @@ function centralNode() {
 
 function voltageSpans(node) {
   if (!isCentral(node)) return '';
+  const fault = node.fault_detected == null ? '' : `<span>Falla (nodo central): ${node.fault_detected ? `Sí${node.faulted_line ? ` · ${node.faulted_line}` : ''}` : 'No'}</span>`;
+  const k1 = node.k1_closed ? '<span>K1 cerrado (pulso)</span>' : '';
   return `<span>V L1–tierra: ${formatVoltage(node.voltage_l1_v)}</span>
-        <span>V L2–tierra: ${formatVoltage(node.voltage_l2_v)}</span>`;
+        <span>V L2–tierra: ${formatVoltage(node.voltage_l2_v)}</span>${fault}${k1}`;
+}
+
+// El nodo central se alimenta de la red: no tiene batería.
+function batterySpan(node) {
+  return isCentral(node) ? '' : `<span>Batería: ${formatBattery(node.battery_percentage)}</span>`;
+}
+
+// En el nodo central la corriente es I0 (camino de K1); no se usa para estimar Rf.
+function resistanceSpan(node) {
+  return !isCentral(node) && ['WARNING', 'CRITICAL'].includes(node.status)
+    ? `<span>Resistencia estimada: ${analyzeNode.estimateResistance(node.fault_current_ma).text}</span>` : '';
 }
 
 // Reescribe un selector solo si cambió, para no cerrarlo mientras se usa.
@@ -513,6 +526,7 @@ function formatCurrent(value) {
 // La diferencia (línea a tierra menos línea sin aterrar) es corriente de falla solo si supera el mínimo (5 mA).
 function formatFault(node) {
   const value = node?.fault_current_ma;
+  if (isCentral(node) && node?.fault_detected != null) return formatCurrent(value);
   if (value == null) return node?.status === 'INDETERMINATE' ? 'Medición incoherente' : '—';
   return value > faultLimits.min_ma ? formatCurrent(value) : `Sin falla (${formatCurrent(value)})`;
 }
@@ -522,7 +536,7 @@ function faultDisplay(node) {
   const width = node.fault_current_ma == null ? 0 : 100 * toAxis(node.fault_current_ma) / toAxis(faultLimits.max_ma);
   return `
       <div class="fault-reading ${level}">
-        <span>Corriente de falla</span>
+        <span>${isCentral(node) && node.fault_detected != null ? 'Corriente I0 (K1)' : 'Corriente de falla'}</span>
         <strong>${formatFault(node)}</strong>
         <div class="fault-bar"><i style="width:${width.toFixed(1)}%"></i></div>
         <small>0 mA<b>${faultLimits.max_ma} mA</b></small>
@@ -984,7 +998,7 @@ function renderMap(data) {
       Estado: ${node.status}<br>
       Corriente de falla: ${formatFault(node)}<br>
       ${isCentral(node) ? `V L1–tierra: ${formatVoltage(node.voltage_l1_v)} · V L2–tierra: ${formatVoltage(node.voltage_l2_v)}<br>` : ''}
-      Batería: ${formatBattery(node.battery_percentage)}<br>
+      ${isCentral(node) ? (node.fault_detected == null ? '' : `Falla: ${node.fault_detected ? `Sí${node.faulted_line ? ` · ${node.faulted_line}` : ''}` : 'No'}<br>`) : `Batería: ${formatBattery(node.battery_percentage)}<br>`}
       ${isTestNetwork() ? (node.id === networkConfig.substation.nodeId ? 'Central de prueba' : 'A 3 m de la central') : 'Rango: 2.0 km aprox.'}
     `);
 
@@ -1061,9 +1075,9 @@ function renderNodeHealthSummary(data) {
       <p>${health.detail}</p>
       ${faultDisplay(node)}
       <div class="health-metrics">
-        ${['WARNING', 'CRITICAL'].includes(node.status) ? `<span>Resistencia estimada: ${analyzeNode.estimateResistance(node.fault_current_ma).text}</span>` : ''}
+        ${resistanceSpan(node)}
         ${voltageSpans(node)}
-        <span>Batería: ${formatBattery(node.battery_percentage)}</span>
+        ${batterySpan(node)}
         <span data-age="${node.id}">${formatAge(node)}</span>
       </div>
     </div>
@@ -1086,9 +1100,9 @@ function renderNodeList(data) {
             </div>
             ${faultDisplay(node)}
             <div class="node-meta">
-        ${['WARNING', 'CRITICAL'].includes(node.status) ? `<span>Resistencia estimada: ${analyzeNode.estimateResistance(node.fault_current_ma).text}</span>` : ''}
+        ${resistanceSpan(node)}
         ${voltageSpans(node)}
-              <span>Batería: ${formatBattery(node.battery_percentage)}</span>
+        ${batterySpan(node)}
         <span data-age="${node.id}">${formatAge(node)}</span>
             </div>
           </article>

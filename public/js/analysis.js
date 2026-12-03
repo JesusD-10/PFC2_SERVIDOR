@@ -82,8 +82,32 @@
       ]);
     }
 
+    // Nodo central: el estado lo decide su firmware (FALLA) por el desbalance de tensiones.
+    if (node.is_central && node.fault_detected != null) {
+      const both = node.voltage_l1_v != null && node.voltage_l2_v != null;
+      const tensions = both ? `V L1: ${volts(node.voltage_l1_v)}, V L2: ${volts(node.voltage_l2_v)}` : 'sin tensiones';
+      const i0 = value == null ? '' : ` Corriente I0 por el camino de K1: ${ma(value)}.`;
+      if (!node.fault_detected) {
+        return result('ok', 'Sin falla detectada', `El nodo central no detecta desbalance entre las líneas (${tensions}; sin falla cada una ronda los 12 V).${i0}`,
+          ['Mantener la supervisión; no requiere intervención.']);
+      }
+      const critical = node.status === 'CRITICAL';
+      const cause = [`El nodo central detectó una falla a tierra por desbalance de tensiones (${tensions}).`];
+      if (node.faulted_line) cause.push(`${node.faulted_line} tiene menor tensión a tierra con K1 abierto, por lo que es la línea fallada.`);
+      else cause.push('Aún no se identifica la línea: falta una lectura con K1 abierto.');
+      if (node.k1_closed) cause.push('En esta lectura K1 está cerrado (pulso de localización): una línea cae casi a 0 V a propósito.');
+      if (i0) cause.push(i0.trim());
+      const target = node.faulted_line ? `la línea ${node.faulted_line}` : 'las líneas';
+      return result(critical ? 'critical' : 'warning', critical ? 'Falla a tierra crítica' : 'Falla a tierra detectada', cause.join(' '), [
+        'Avisar al responsable y enviar una cuadrilla autorizada.',
+        `El nodo central pulsa K1: recorrer ${target} con el equipo portátil hasta el punto donde desaparece el pulso.`,
+        'Evitar el contacto y atender pronto: una segunda falla en la otra línea causaría un cortocircuito.'
+      ]);
+    }
+
     const lineVoltages = node.is_central ? node : options.lineVoltages;
-    const line = suspectedLine(lineVoltages);
+    const reported = lineVoltages?.faulted_line;
+    const line = reported || suspectedLine(lineVoltages);
     const voltages = line
       ? `V L1: ${volts(lineVoltages.voltage_l1_v)}, V L2: ${volts(lineVoltages.voltage_l2_v)}${node.is_central ? '' : ', medidas en el nodo central'}`
       : '';

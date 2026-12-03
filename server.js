@@ -152,19 +152,27 @@ function activateNetwork(config) {
 // Render (plan gratuito) borra el disco en cada reinicio o despliegue. Si no hay red
 // guardada, se activa la red del repositorio para no tener que configurarla otra vez.
 const DEFAULT_NETWORK_PATH = process.env.DEFAULT_NETWORK_PATH || path.join(__dirname, 'config', 'red-por-defecto.json');
+// El archivo puede traer una red ({ name, networkConfig }) o varias
+// ({ active, configurations: [{ name, createdAt, networkConfig }] }).
 function loadDefaultNetwork() {
   if (networkConfig || !fs.existsSync(DEFAULT_NETWORK_PATH)) return;
   try {
     const file = JSON.parse(fs.readFileSync(DEFAULT_NETWORK_PATH, 'utf8'));
-    const config = normalizeNetwork(file.networkConfig || file);
-    const name = String(file.name || 'Red por defecto');
-    const existing = networkStore.configurations.find((item) => item.name.toLocaleLowerCase('es') === name.toLocaleLowerCase('es'));
-    const saved = existing || { id: randomUUID(), name, createdAt: formatTimestamp(), networkConfig: config };
-    const configurations = existing ? networkStore.configurations : [...networkStore.configurations, saved];
-    networkStore = { ...networkStore, activeConfigurationId: saved.id, networkConfig: saved.networkConfig, configurations };
-    networkConfig = saved.networkConfig;
+    const entries = Array.isArray(file.configurations) ? file.configurations : [file];
+    const sameName = (a, b) => a.toLocaleLowerCase('es') === b.toLocaleLowerCase('es');
+    const configurations = [...networkStore.configurations];
+    for (const entry of entries) {
+      const name = String(entry.name || 'Red por defecto');
+      if (configurations.some((item) => sameName(item.name, name))) continue;
+      configurations.push({ id: randomUUID(), name, createdAt: entry.createdAt || formatTimestamp(), networkConfig: normalizeNetwork(entry.networkConfig || entry) });
+    }
+    const activeName = String(file.active || entries[0].name || 'Red por defecto');
+    const active = configurations.find((item) => sameName(item.name, activeName));
+    if (!active) throw new Error(`no existe la configuración activa "${activeName}"`);
+    networkStore = { ...networkStore, activeConfigurationId: active.id, networkConfig: active.networkConfig, configurations };
+    networkConfig = active.networkConfig;
     try { persistNetworkStore(networkStore); } catch (error) { console.warn('Red por defecto activa, pero no se pudo guardar:', error.message); }
-    console.log(`Red por defecto activada: ${name}`);
+    console.log(`Red por defecto activada: ${active.name} (${configurations.length} configuraciones)`);
   } catch (error) {
     console.error('No se pudo cargar la red por defecto:', error.message);
   }
@@ -291,7 +299,7 @@ function isCentralNode(nodeId) {
 
 function centralVoltages(nodes) {
   const central = (nodes || []).find((node) => node.is_central);
-  return central ? { voltage_l1_v: central.voltage_l1_v ?? null, voltage_l2_v: central.voltage_l2_v ?? null } : null;
+  return central ? { voltage_l1_v: central.voltage_l1_v ?? null, voltage_l2_v: central.voltage_l2_v ?? null, faulted_line: central.faulted_line ?? null } : null;
 }
 
 function buildGatewayTelemetry() {
@@ -319,7 +327,10 @@ function buildGatewayTelemetry() {
       method: reading?.evaluation.method ?? null,
       voltage_l1_v: isCentral ? measurements.voltage_l1_v ?? null : null,
       voltage_l2_v: isCentral ? measurements.voltage_l2_v ?? null : null,
-      battery_percentage: measurements.battery_percentage ?? null,
+      fault_detected: isCentral ? measurements.fault_detected ?? null : null,
+      faulted_line: isCentral ? reading?.evaluation.faulted_line ?? null : null,
+      k1_closed: isCentral ? reading?.evaluation.k1_closed ?? null : null,
+      battery_percentage: isCentral ? null : measurements.battery_percentage ?? null,
       fault_history: gatewayHistory.get(id) || [],
       life_status: { CRITICAL: 'Crítico', WARNING: 'Degradado', OK: 'Operativo', INDETERMINATE: 'Indeterminado', OFFLINE: 'Desconectado' }[status] || 'Sin datos',
       exact_location: node.address || node.fault_zone || 'Ubicación configurada',
@@ -571,17 +582,63 @@ function ampsToMa(value) {
   return typeof value === 'number' ? Number((value * 1000).toFixed(3)) : value;
 }
 
+// FALLA del nodo central: 0/1, true/false o "0"/"1". Ausente = sin dato.
+function readFlag(value, field) {
+  if (value === undefined || value === null || value === '') return null;
+  if (value === true || value === 1 || value === '1') return true;
+  if (value === false || value === 0 || value === '0') return false;
+  const error = new Error(`${field} debe ser 0 o 1.`);
+  error.statusCode = 400;
+  throw error;
+}
+
+// Trama del ESP32 del nodo central hacia el RAK3272: "$VL1,VL2,I0,FALLA"
+// (V rms, V rms, mA rms, 0/1). Se acepta si el convertidor la reenvía como texto.
+function parseCentralFrame(frame) {
+  const match = /^\$?\s*([-\d.]+)\s*,\s*([-\d.]+)\s*,\s*([-\d.]+)\s*,\s*([01])\s*$/.exec(String(frame).trim());
+  if (!match) {
+    const error = new Error('La trama del nodo central debe ser "$VL1,VL2,I0,FALLA".');
+    error.statusCode = 400;
+    throw error;
+  }
+  return { voltage_l1_v: Number(match[1]), voltage_l2_v: Number(match[2]), current_i0_ma: Number(match[3]), fault_detected: match[4] === '1' };
+}
+
+// Con K1 cerrado, la línea aterrada por el nodo central cae casi a 0 V.
+const K1_CLOSED_BELOW_V = positiveEnv('K1_CLOSED_BELOW_V', 3);
+
+// Estado del nodo central: lo decide su firmware (FALLA). La línea fallada es la de menor
+// tensión, pero solo se toma con K1 abierto; mientras K1 pulsa se conserva la anterior.
+function evaluateCentral(measurements, previous) {
+  const i0 = measurements.current_i0_ma;
+  const { voltage_l1_v: l1, voltage_l2_v: l2 } = measurements;
+  const k1Closed = l1 != null && l2 != null ? Math.min(l1, l2) < K1_CLOSED_BELOW_V : null;
+  const evaluation = { method: 'central', connected_ma: null, disconnected_ma: null, delta_ma: i0 == null ? null : Number(i0.toFixed(2)), k1_closed: k1Closed, faulted_line: null, peak_ma: null };
+  if (!measurements.fault_detected) {
+    evaluation.status = 'OK';
+    return evaluation;
+  }
+  const wasFault = previous?.evaluation?.method === 'central' && previous.status !== 'OK';
+  evaluation.faulted_line = k1Closed === false && l1 !== l2 ? (l1 < l2 ? 'L1' : 'L2') : wasFault ? previous.evaluation.faulted_line : null;
+  evaluation.peak_ma = Math.max(i0 ?? 0, wasFault ? previous.evaluation.peak_ma ?? 0 : 0);
+  evaluation.status = evaluation.peak_ma >= FAULT_CRITICAL_MA ? 'CRITICAL' : 'WARNING';
+  return evaluation;
+}
+
 function processGatewayReading(payload) {
   const nodeId = String(payload.node_id || '');
   const gatewayId = String(payload.gateway_id || '');
-  const raw = payload.measurements || {};
+  const raw = { ...(payload.measurements || {}) };
+  if (raw.frame != null) Object.assign(raw, parseCentralFrame(raw.frame));
   const measurements = {
     current_connected_ma: readMeasurement(raw.current_connected_ma, 'current_connected_ma', Infinity),
     current_disconnected_ma: readMeasurement(raw.current_disconnected_ma, 'current_disconnected_ma', Infinity),
     fault_current_ma: readMeasurement(raw.fault_current_ma ?? ampsToMa(raw.fault_current_a), 'fault_current_ma', Infinity),
     voltage_l1_v: readMeasurement(raw.voltage_l1_v, 'voltage_l1_v', Infinity),
     voltage_l2_v: readMeasurement(raw.voltage_l2_v, 'voltage_l2_v', Infinity),
-    battery_percentage: readMeasurement(raw.battery_percentage, 'battery_percentage', 100)
+    battery_percentage: readMeasurement(raw.battery_percentage, 'battery_percentage', 100),
+    current_i0_ma: readMeasurement(raw.current_i0_ma, 'current_i0_ma', Infinity),
+    fault_detected: readFlag(raw.fault_detected ?? raw.falla, 'fault_detected')
   };
   const hasConnected = measurements.current_connected_ma !== null;
   const hasDisconnected = measurements.current_disconnected_ma !== null;
@@ -596,16 +653,26 @@ function processGatewayReading(payload) {
     error.statusCode = 400;
     throw error;
   }
-  // Los nodos sensores no miden tensión: se descarta cualquier valor que envíen.
-  if (!isCentralNode(nodeId)) {
+  const central = isCentralNode(nodeId);
+  if (central) {
+    // El nodo central se alimenta de la red: no tiene batería. Su corriente es I0 (camino de K1).
+    measurements.battery_percentage = null;
+    if (measurements.current_i0_ma === null) measurements.current_i0_ma = measurements.fault_current_ma;
+  } else {
+    // Los nodos sensores no miden tensión ni declaran falla: se descarta lo que envíen.
     measurements.voltage_l1_v = null;
     measurements.voltage_l2_v = null;
+    measurements.current_i0_ma = null;
+    measurements.fault_detected = null;
   }
+  const previousReading = latestGatewayReadings.get(nodeId);
 
   const now = Date.now();
   const timestamp = payload.timestamp ? new Date(payload.timestamp).toISOString() : formatTimestamp(now);
   let evaluation = { method: null, connected_ma: null, disconnected_ma: null, delta_ma: null, status: 'NO_DATA' };
-  if (hasConnected) {
+  if (central && measurements.fault_detected !== null) {
+    evaluation = evaluateCentral(measurements, previousReading);
+  } else if (hasConnected) {
     evaluation = evaluatePair(measurements.current_connected_ma, measurements.current_disconnected_ma);
   } else if (measurements.fault_current_ma !== null) {
     evaluation = evaluateDifference(measurements.fault_current_ma);
@@ -623,7 +690,6 @@ function processGatewayReading(payload) {
     fault_index: faultIndex(evaluation.delta_ma)
   };
 
-  const previousReading = latestGatewayReadings.get(nodeId);
   latestGatewayReadings.set(nodeId, reading);
   gatewayHistory.set(nodeId, addHistory(gatewayHistory.get(nodeId), reading.timestamp, evaluation, measurements));
   const severity = { WARNING: 1, CRITICAL: 2 };
@@ -633,7 +699,9 @@ function processGatewayReading(payload) {
       id: `ALERT-${Date.now()}`,
       timestamp: reading.timestamp,
       level: status,
-      message: `Falla detectada en ${node?.name || nodeId} · Corriente de falla: ${evaluation.delta_ma} mA`,
+      message: evaluation.method === 'central'
+        ? `Falla detectada por ${node?.name || nodeId}${evaluation.faulted_line ? ` en ${evaluation.faulted_line}` : ''} · I0: ${evaluation.delta_ma ?? '—'} mA`
+        : `Falla detectada en ${node?.name || nodeId} · Corriente de falla: ${evaluation.delta_ma} mA`,
       nodeName: node?.name || nodeId,
       nodeId,
       fault_current_ma: evaluation.delta_ma,
@@ -693,7 +761,10 @@ app.post('/api/v1/lorawan/telemetry', (req, res) => {
         voltage_l2_v: payload.voltage_l2_v,
         fault_current_ma: payload.fault_current_ma,
         fault_current_a: payload.fault_current_a,
-        battery_percentage: payload.battery_percentage
+        battery_percentage: payload.battery_percentage,
+        current_i0_ma: payload.current_i0_ma,
+        fault_detected: payload.fault_detected ?? payload.falla,
+        frame: payload.frame
       },
       lora: {
         rssi: rx.rssi,

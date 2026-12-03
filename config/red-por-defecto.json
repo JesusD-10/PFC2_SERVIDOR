@@ -1,35 +1,77 @@
 {
- "name": "Prueba1",
- "networkConfig": {
-  "scale": "test-3m",
-  "substation": {
-   "name": "Central eléctrica",
-   "district": "Barranco",
-   "address": "",
-   "latitude": -12.135164,
-   "longitude": -77.022013,
-   "id": 1,
-   "nodeId": "NODE-001"
-  },
-  "nodes": [
-   {
-    "name": "Nodo 2",
-    "district": "Barranco",
-    "address": "A 3 m de la central (prueba)",
-    "latitude": -12.135137020351822,
-    "longitude": -77.02201300000002,
-    "id": 2,
-    "nodeId": "NODE-002"
-   },
-   {
-    "name": "Nodo 3",
-    "district": "Barranco",
-    "address": "A 3 m de la central (prueba)",
-    "latitude": -12.135190979648177,
-    "longitude": -77.02201300000002,
-    "id": 3,
-    "nodeId": "NODE-003"
+ "active": "prueba_feria1",
+ "configurations": [
+  {
+   "name": "Prueba1",
+   "createdAt": "2026-12-03T18:23:41.686Z",
+   "networkConfig": {
+    "scale": "test-3m",
+    "substation": {
+     "name": "Central eléctrica",
+     "district": "Barranco",
+     "address": "",
+     "latitude": -12.135164,
+     "longitude": -77.022013,
+     "id": 1,
+     "nodeId": "NODE-001"
+    },
+    "nodes": [
+     {
+      "name": "Nodo 2",
+      "district": "Barranco",
+      "address": "A 3 m de la central (prueba)",
+      "latitude": -12.135137020351822,
+      "longitude": -77.02201300000002,
+      "id": 2,
+      "nodeId": "NODE-002"
+     },
+     {
+      "name": "Nodo 3",
+      "district": "Barranco",
+      "address": "A 3 m de la central (prueba)",
+      "latitude": -12.135190979648177,
+      "longitude": -77.02201300000002,
+      "id": 3,
+      "nodeId": "NODE-003"
+     }
+    ]
    }
-  ]
- }
+  },
+  {
+   "name": "prueba_feria1",
+   "createdAt": "2026-12-03T18:26:40.026Z",
+   "networkConfig": {
+    "scale": "standard",
+    "substation": {
+     "name": "Central eléctrica",
+     "district": "Barranco",
+     "address": "",
+     "latitude": -12.135572,
+     "longitude": -77.022232,
+     "id": 1,
+     "nodeId": "NODE-001"
+    },
+    "nodes": [
+     {
+      "name": "Nodo 1",
+      "district": "Barranco",
+      "address": "Jr. Medrano Silva 175",
+      "latitude": -12.135583,
+      "longitude": -77.021966,
+      "id": 2,
+      "nodeId": "NODE-002"
+     },
+     {
+      "name": "Nodo 2",
+      "district": "Barranco",
+      "address": "Jr. Medrano Silva 165",
+      "latitude": -12.135723,
+      "longitude": -77.022436,
+      "id": 3,
+      "nodeId": "NODE-003"
+     }
+    ]
+   }
+  }
+ ]
 }

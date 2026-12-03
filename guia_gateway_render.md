@@ -253,39 +253,91 @@ La primera es el Dashboard, la segunda es el modo técnico web y la tercera es p
 
 ## Trama del RAK y convertidor TEKTELIC
 
-Trama propuesta de 8 bytes por el FPort 2, con el byte alto primero. **Debe confirmarse con la trama real del nodo.** No envía estado:
+### Nodo central (NODE-001)
+
+El ESP32 del nodo central envía al RAK3272, por UART2 y una vez por segundo, esta línea de texto:
+
+```text
+$VL1,VL2,I0,FALLA
+$12.05,11.98,0.4,0
+```
+
+| Campo | Unidad | Descripción |
+|---|---|---|
+| VL1 | V rms | Tensión L1–tierra. Sin falla, unos 12 V |
+| VL2 | V rms | Tensión L2–tierra. Sin falla, unos 12 V |
+| I0 | mA rms | Corriente por el camino de K1 (TC0) |
+| FALLA | 0/1 | 1 = el firmware detectó desbalance (falla activa) |
+
+El nodo central se alimenta de la red, así que **no envía batería**. Si llega una, el servidor la descarta. Los valores salen en V y mA solo si los canales están calibrados (`cal v1 12`, `cal v2 12`, `cal i0 <mA>`); sin calibrar, el ESP32 envía mV del ADC.
+
+Cómo lo interpreta el servidor:
+
+- **Estado:** lo decide el campo FALLA. Con `0` el nodo queda en OK. Con `1` queda en WARNING, y pasa a CRITICAL si I0 llega a `FAULT_CRITICAL_MA` (50 mA) mientras dura la falla.
+- **Línea fallada:** es la de menor tensión, pero solo se toma con K1 abierto.
+- **K1 cerrado:** si una línea baja de 3 V (`K1_CLOSED_BELOW_V`), el servidor entiende que K1 está aterrando esa línea durante el pulso. En ese caso conserva la línea fallada anterior.
+- **Nodos sensores:** usan la tensión y la línea que reporta el nodo central.
+
+El convertidor puede entregar los campos por separado o la trama tal cual:
+
+```json
+{ "payload": { "gateway_id": "GATEWAY-001", "node_id": "NODE-001",
+  "voltage_l1_v": 12.05, "voltage_l2_v": 11.98, "current_i0_ma": 0.4, "fault_detected": 0 } }
+
+{ "payload": { "gateway_id": "GATEWAY-001", "node_id": "NODE-001", "frame": "$12.05,11.98,0.4,0" } }
+```
+
+`fault_detected` también se acepta con el nombre `falla`. En la ruta `/api/v1/gateway/telemetry`, estos campos van dentro de `measurements`.
+
+### Nodos sensores (NODE-002, NODE-003)
+
+Los nodos sensores envían una trama binaria de 8 bytes por el FPort 2, con el byte alto primero. Solo se usan la corriente y la batería; los voltajes que envíen se descartan.
 
 | Byte | Campo | Factor |
 |---|---|---|
 | 0 | Nodo (`2` = `NODE-002`) | - |
-| 1-2 | Voltaje L1-tierra | x100 |
-| 3-4 | Voltaje L2-tierra | x100 |
-| 5-6 | Corriente de falla (alta menos baja), mA | x10 |
-| 7 | Batería, % | - |
+| 1-2 | Voltaje L1-tierra (solo nodo central) | x100 |
+| 3-4 | Voltaje L2-tierra (solo nodo central) | x100 |
+| 5-6 | Corriente, mA (sensor: alta menos baja; central: I0) | x10 |
+| 7 | Sensor: batería, %. Central: FALLA (0/1) | - |
 
-Ejemplo, 10,20 V, 13,80 V, 24,2 mA y 70 %: `0203FC056400F246`.
+### Convertidor Custom v2
 
-Convertidor **Custom v2** (sin envolverlo en una función, como los oficiales de TEKTELIC). También acepta la trama anterior de 5 bytes, que no trae voltajes:
+Se pega sin envolverlo en una función, igual que los convertidores oficiales de TEKTELIC. Reconoce tres casos:
+
+- la trama de texto `$VL1,VL2,I0,FALLA`, que se asigna a NODE-001;
+- la trama binaria de 8 bytes;
+- la trama antigua de 5 bytes.
 
 ```javascript
 var b = input.bytes;
 var error = function (texto) { return { data: {}, warnings: [], errors: [texto] }; };
 var u8 = function (i) { return b[i] & 0xff; };
 var u16 = function (i) { return (u8(i) << 8) | u8(i + 1); };
+if (b.length > 0 && u8(0) === 0x24) {
+  var texto = '';
+  for (var i = 0; i < b.length; i++) texto += String.fromCharCode(u8(i));
+  return { data: { gateway_id: 'GATEWAY-001', node_id: 'NODE-001', frame: texto.replace(/\s+$/, '') }, warnings: [], errors: [] };
+}
 if (input.fPort !== 2 || (b.length !== 8 && b.length !== 5)) return error('Trama invalida');
-var bateria = u8(b.length - 1);
-if (bateria > 100) return error('Bateria fuera de rango');
-var datos = {
-  gateway_id: 'GATEWAY-001',
-  node_id: 'NODE-' + ('000' + u8(0)).slice(-3),
-  battery_percentage: bateria
-};
+var nodo = u8(0);
+var ultimo = u8(b.length - 1);
+var datos = { gateway_id: 'GATEWAY-001', node_id: 'NODE-' + ('000' + nodo).slice(-3) };
 if (b.length === 8) {
   datos.voltage_l1_v = u16(1) / 100;
   datos.voltage_l2_v = u16(3) / 100;
-  datos.fault_current_ma = u16(5) / 10;
+  if (nodo === 1) {
+    datos.current_i0_ma = u16(5) / 10;
+    if (ultimo <= 1) datos.fault_detected = ultimo;
+  } else {
+    datos.fault_current_ma = u16(5) / 10;
+    if (ultimo > 100) return error('Bateria fuera de rango');
+    datos.battery_percentage = ultimo;
+  }
 } else {
   datos.fault_current_ma = u16(2);
+  if (ultimo > 100) return error('Bateria fuera de rango');
+  datos.battery_percentage = ultimo;
 }
 return { data: datos, warnings: [], errors: [] };
 ```
@@ -561,7 +613,7 @@ En modo `gateway`, el servidor no genera fallas simuladas. El Dashboard espera l
 
 ## Frecuencia de envío
 
-El nodo central alterna la línea a tierra y envía la diferencia ya calculada. Se sugiere un mensaje cada 5 a 10 segundos. El dashboard se actualiza por Socket.IO en cuanto llega cada mensaje. Si pasan 60 segundos sin lecturas, el nodo se muestra "sin señal".
+El nodo central alterna la línea a tierra y envía la diferencia ya calculada. Se sugiere un mensaje cada 5 a 10 segundos. El dashboard se actualiza por Socket.IO en cuanto llega cada mensaje. Los nodos envían cada 3 s; si pasan 30 segundos sin lecturas, el nodo se muestra "Desconectado".
 
 ## Autenticación para esta primera prueba
 
