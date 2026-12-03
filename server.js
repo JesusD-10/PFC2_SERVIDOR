@@ -18,7 +18,9 @@ const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const NODE_ENV = process.env.NODE_ENV || 'development';
 const TELEMETRY_INTERVAL_MS = 5000;
-let telemetrySource = process.env.TELEMETRY_SOURCE === 'gateway' ? 'gateway' : 'simulator';
+// Por defecto se muestran los datos reales del gateway; el simulador se elige con
+// TELEMETRY_SOURCE=simulator o desde el panel (ese cambio no sobrevive a un reinicio).
+let telemetrySource = process.env.TELEMETRY_SOURCE === 'simulator' ? 'simulator' : 'gateway';
 const LIMA_DISTRICTS = [
   'Ancón', 'Ate', 'Barranco', 'Breña', 'Carabayllo', 'Chaclacayo', 'Chorrillos',
   'Cieneguilla', 'Comas', 'El Agustino', 'Independencia', 'Jesús María', 'La Molina',
@@ -145,6 +147,27 @@ function activateNetwork(config) {
   io.emit('network_configured', { configured: true, networkConfig, activeConfigurationId: networkStore.activeConfigurationId });
   latestTelemetry = telemetrySource === 'gateway' ? buildGatewayTelemetry() : generateTelemetryData();
   io.emit('telemetry_update', latestTelemetry);
+}
+
+// Render (plan gratuito) borra el disco en cada reinicio o despliegue. Si no hay red
+// guardada, se activa la red del repositorio para no tener que configurarla otra vez.
+const DEFAULT_NETWORK_PATH = process.env.DEFAULT_NETWORK_PATH || path.join(__dirname, 'config', 'red-por-defecto.json');
+function loadDefaultNetwork() {
+  if (networkConfig || !fs.existsSync(DEFAULT_NETWORK_PATH)) return;
+  try {
+    const file = JSON.parse(fs.readFileSync(DEFAULT_NETWORK_PATH, 'utf8'));
+    const config = normalizeNetwork(file.networkConfig || file);
+    const name = String(file.name || 'Red por defecto');
+    const existing = networkStore.configurations.find((item) => item.name.toLocaleLowerCase('es') === name.toLocaleLowerCase('es'));
+    const saved = existing || { id: randomUUID(), name, createdAt: formatTimestamp(), networkConfig: config };
+    const configurations = existing ? networkStore.configurations : [...networkStore.configurations, saved];
+    networkStore = { ...networkStore, activeConfigurationId: saved.id, networkConfig: saved.networkConfig, configurations };
+    networkConfig = saved.networkConfig;
+    try { persistNetworkStore(networkStore); } catch (error) { console.warn('Red por defecto activa, pero no se pudo guardar:', error.message); }
+    console.log(`Red por defecto activada: ${name}`);
+  } catch (error) {
+    console.error('No se pudo cargar la red por defecto:', error.message);
+  }
 }
 
 // Estado persistente entre ciclos: evita que todos los valores se regeneren desde cero cada 10s.
@@ -810,6 +833,8 @@ setInterval(() => {
     io.emit('telemetry_update', latestTelemetry);
   }
 }, TELEMETRY_INTERVAL_MS);
+
+loadDefaultNetwork();
 
 server.listen(PORT, HOST, () => {
   console.log(`Servidor ejecutándose en http://${HOST}:${PORT} [${NODE_ENV}]`);
