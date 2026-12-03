@@ -597,6 +597,14 @@ const UNCALIBRATED_ABOVE = 30;
 // Lecturas sin calibrar observadas en el nodo central (unos 64 a 74 mV del ADC).
 const RAW_VOLTAGE_SPAN = { min: 64, max: 74 };
 
+// Factor de corrección de la corriente por nodo, como calibración del sensor:
+// CURRENT_SCALE="NODE-002:0.5,NODE-003:1". Por defecto el nodo 2 se divide entre 2.
+// Con "off" se desactiva. El valor recibido queda en measurements.raw.
+const CURRENT_SCALE = new Map(String(process.env.CURRENT_SCALE ?? 'NODE-002:0.5').split(',')
+  .map((item) => item.split(':').map((part) => part.trim()))
+  .filter(([id, factor]) => id && id !== 'off' && Number(factor) > 0)
+  .map(([id, factor]) => [id, Number(factor)]));
+
 function displayCentralVoltage(value) {
   if (!CENTRAL_VOLTAGE_RANGE || value == null || value <= UNCALIBRATED_ABOVE) return value;
   const ratio = Math.min(1, Math.max(0, (value - RAW_VOLTAGE_SPAN.min) / (RAW_VOLTAGE_SPAN.max - RAW_VOLTAGE_SPAN.min)));
@@ -696,6 +704,14 @@ function processGatewayReading(payload) {
     measurements.voltage_l2_v = null;
     measurements.current_i0_ma = null;
     measurements.fault_detected = null;
+  }
+  const scale = CURRENT_SCALE.get(nodeId);
+  if (scale && scale !== 1) {
+    const fields = ['fault_current_ma', 'current_connected_ma', 'current_disconnected_ma', 'current_i0_ma'];
+    measurements.raw = { ...measurements.raw, ...Object.fromEntries(fields.map((field) => [field, measurements[field]])), current_scale: scale };
+    for (const field of fields) {
+      if (measurements[field] !== null) measurements[field] = Number((measurements[field] * scale).toFixed(3));
+    }
   }
   const previousReading = latestGatewayReadings.get(nodeId);
 
