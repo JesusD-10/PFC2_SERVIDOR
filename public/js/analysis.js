@@ -57,7 +57,7 @@
   }
 
   function analyzeNode(node, options = {}) {
-    const limits = options.limits || { min_ma: 5, critical_ma: 50 };
+    const limits = options.limits || { min_ma: 5, critical_ma: 30 };
     const value = node?.fault_current_ma;
     const result = (level, title, cause, actions) => ({ level, title, cause, actions });
 

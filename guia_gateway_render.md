@@ -273,7 +273,7 @@ El nodo central se alimenta de la red, así que **no envía batería**. Si llega
 
 Cómo lo interpreta el servidor:
 
-- **Estado:** lo decide el campo FALLA. Con `0` el nodo queda en OK. Con `1` queda en WARNING, y pasa a CRITICAL si I0 llega a `FAULT_CRITICAL_MA` (50 mA) mientras dura la falla.
+- **Estado:** lo decide el campo FALLA. Con `0` el nodo queda en OK. Con `1` queda en WARNING, y pasa a CRITICAL si I0 llega a `FAULT_CRITICAL_MA` (30 mA) mientras dura la falla.
 - **Línea fallada:** es la de menor tensión, pero solo se toma con K1 abierto.
 - **K1 cerrado:** si una línea baja de 3 V (`K1_CLOSED_BELOW_V`), el servidor entiende que K1 está aterrando esa línea durante el pulso. En ese caso conserva la línea fallada anterior.
 - **Nodos sensores:** usan la tensión y la línea que reporta el nodo central.
@@ -456,13 +456,13 @@ El servidor calcula el estado; si el gateway envía `status`, se ignora.
 ```text
 diferencia = corriente conectado - corriente desconectado
 diferencia <= 5 mA      -> OK (no se distingue de una red sin falla)
-5 mA < diferencia < 50  -> WARNING
-diferencia >= 50 mA     -> CRITICAL
+5 mA < diferencia < 30  -> WARNING
+diferencia >= 30 mA     -> CRITICAL
 diferencia < -5 mA      -> INDETERMINATE (medición incoherente)
-índice = 5 x ln(diferencia / 5) / ln(100 / 5), limitado entre 0 y 5
+índice = 5 x ln(diferencia / 5) / ln(50 / 5), limitado entre 0 y 5
 ```
 
-Los límites se cambian en Render con `FAULT_MIN_MA` (5), `FAULT_CRITICAL_MA` (50) y `FAULT_CURRENT_MAX_MA` (100).
+Los límites se cambian en Render con `FAULT_MIN_MA` (5), `FAULT_CRITICAL_MA` (30) y `FAULT_CURRENT_MAX_MA` (50).
 
 Formato principal: el nodo resta la corriente baja a la alta y envía el resultado en `fault_current_ma` (o `fault_current_a`, en amperios), junto con `voltage_l1_v` y `voltage_l2_v`. El servidor usa ese valor sin volver a restar:
 

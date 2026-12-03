@@ -551,8 +551,8 @@ function formatBattery(value) {
   return value == null ? '—' : `${value}%`;
 }
 
-// Eje uniforme de 0 a 100 mA.
-let faultLimits = { min_ma: 5, critical_ma: 50, max_ma: 100 };
+// Eje uniforme de 0 a 50 mA.
+let faultLimits = { min_ma: 5, critical_ma: 30, max_ma: 50 };
 const toAxis = (ma) => ma == null ? null : Math.max(0, Math.min(ma, faultLimits.max_ma));
 
 const faultBands = {

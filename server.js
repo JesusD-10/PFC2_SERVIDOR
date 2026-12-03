@@ -195,8 +195,8 @@ function positiveEnv(name, fallback) {
 // Umbrales de la diferencia de corriente (mA) al aterrar una línea (alta menos baja).
 // FAULT_MIN_MA y FAULT_CRITICAL_MA son valores de prueba, pendientes de calibrar.
 const FAULT_MIN_MA = positiveEnv('FAULT_MIN_MA', 5);
-const FAULT_CRITICAL_MA = positiveEnv('FAULT_CRITICAL_MA', 50);
-const FAULT_CURRENT_MAX_MA = positiveEnv('FAULT_CURRENT_MAX_MA', 100);
+const FAULT_CRITICAL_MA = positiveEnv('FAULT_CRITICAL_MA', 30);
+const FAULT_CURRENT_MAX_MA = positiveEnv('FAULT_CURRENT_MAX_MA', 50);
 if (!(FAULT_MIN_MA < FAULT_CRITICAL_MA && FAULT_CRITICAL_MA <= FAULT_CURRENT_MAX_MA)) {
   throw new Error('Los umbrales deben cumplir FAULT_MIN_MA < FAULT_CRITICAL_MA <= FAULT_CURRENT_MAX_MA.');
 }
